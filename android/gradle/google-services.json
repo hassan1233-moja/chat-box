@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "583390995520",
+    "project_id": "chatex-ce453",
+    "storage_bucket": "chatex-ce453.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:583390995520:android:273169c1d3ef168ebceba5",
+        "android_client_info": {
+          "package_name": "com.chatex.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAE81D4b1lfVkdgcekxVXQkHajbD-68zxM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

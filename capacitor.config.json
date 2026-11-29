@@ -1,0 +1,9 @@
+{
+  "appId": "com.chatex.app",
+  "appName": "chatex",
+  "webDir": "www",
+  "server": {
+    "url": "https://chat-box-xaxz.onrender.com",
+    "cleartext": true
+  }
+}
