@@ -8,6 +8,7 @@ const jwt = require('jsonwebtoken');
 const cors = require('cors');
 const multer = require('multer');
 const path = require('path');
+const admin = require('firebase-admin');
 
 // Cloudinary এবং Multer Storage Cloudinary প্যাকেজ
 const cloudinary = require('cloudinary').v2;
@@ -24,6 +25,32 @@ app.use(cors());
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 app.use('/uploads', express.static(path.join(__dirname, 'uploads'))); // ব্যাকআপের জন্য রাখা হলো
+
+// Firebase Admin SDK কনফিগারেশন (Render Environment Variables থেকে)
+let fcmMessaging = null;
+try {
+    if (
+        process.env.FIREBASE_PROJECT_ID &&
+        process.env.FIREBASE_CLIENT_EMAIL &&
+        process.env.FIREBASE_PRIVATE_KEY
+    ) {
+        if (!admin.apps.length) {
+            admin.initializeApp({
+                credential: admin.credential.cert({
+                    projectId: process.env.FIREBASE_PROJECT_ID,
+                    clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
+                    privateKey: process.env.FIREBASE_PRIVATE_KEY.replace(/\\n/g, '\n')
+                })
+            });
+        }
+        fcmMessaging = admin.messaging();
+        console.log('Firebase Admin SDK Initialized Successfully!');
+    } else {
+        console.log('Firebase Admin env variables missing. Push notifications disabled.');
+    }
+} catch (err) {
+    console.error('Firebase Admin Initialization Error:', err.message);
+}
 
 // Cloudinary কনফিগারেশন (.env ফাইল থেকে ভ্যালুগুলো রিড করবে)
 cloudinary.config({
@@ -60,7 +87,6 @@ app.post('/api/auth/quick-login', async (req, res) => {
         let user = await User.findOne({ phone });
 
         if (user) {
-            // পুরোনো ইউজার হলে সরাসরি লগইন টোকেন পাঠিয়ে দেবো
             const token = jwt.sign({ id: user._id }, 'secret_key', { expiresIn: '7d' });
             return res.json({
                 needsUsername: false,
@@ -68,12 +94,10 @@ app.post('/api/auth/quick-login', async (req, res) => {
                 user: { username: user.username, phone: user.phone, profilePic: user.profilePic }
             });
         } else {
-            // নতুন ইউজার হলে এবং নাম না দেওয়া থাকলে ফ্রন্টএন্ডে নাম চাওয়ার সিগন্যাল পাঠাবো
             if (!username) {
                 return res.json({ needsUsername: true });
             }
 
-            // নতুন ইউজার নাম সহ আসলে অ্যাকাউন্ট তৈরি করে নেবো
             user = new User({
                 username,
                 phone,
@@ -83,7 +107,6 @@ app.post('/api/auth/quick-login', async (req, res) => {
 
             const token = jwt.sign({ id: user._id }, 'secret_key', { expiresIn: '7d' });
 
-            // এখানে ভুলটি ঠিক করা হয়েছে (return.status এর পরিবর্তে res.status)
             return res.status(201).json({
                 needsUsername: false,
                 token,
@@ -94,6 +117,32 @@ app.post('/api/auth/quick-login', async (req, res) => {
         res.status(500).json({ message: 'Server Error: ' + err.message });
     }
 });
+
+// ইউজারের FCM Token সেভ বা আপডেট করার রাউট
+app.post('/api/user/fcm-token', async (req, res) => {
+    try {
+        const { username, phone, fcmToken } = req.body;
+        if (!fcmToken || (!username && !phone)) {
+            return res.status(400).json({ message: 'username/phone এবং fcmToken প্রয়োজন!' });
+        }
+
+        const query = username ? { username } : { phone };
+        const user = await User.findOneAndUpdate(
+            query,
+            { $set: { fcmToken } },
+            { new: true }
+        );
+
+        if (!user) {
+            return res.status(404).json({ message: 'ইউজার পাওয়া যায়নি!' });
+        }
+
+        res.json({ success: true, message: 'FCM token saved successfully!' });
+    } catch (err) {
+        res.status(500).json({ message: 'Server Error: ' + err.message });
+    }
+});
+
 // ৩. প্রফাইল আপডেট রাউট
 app.post('/api/user/update', async (req, res) => {
     try {
@@ -117,10 +166,58 @@ app.post('/api/upload', upload.single('file'), (req, res) => {
     if (!req.file) {
         return res.status(400).json({ message: 'কোনো ফাইল আপলোড করা হয়নি!' });
     }
-    // req.file.path-এর ভেতরে ক্লাউডিনারির পার্মানেন্ট সিকিউর URL পাওয়া যায়
     const fileUrl = req.file.path;
     res.json({ fileUrl, fileType: req.file.mimetype });
 });
+
+// ইনকামিং কলের জন্য হাই-প্রায়োরিটি FCM পুশ পাঠানোর হেল্পার ফাংশন
+async function sendIncomingCallPush({ targetUsername, callerName, isVideo }) {
+    if (!fcmMessaging) return;
+
+    try {
+        const targetUser = await User.findOne({ username: targetUsername });
+        if (!targetUser || !targetUser.fcmToken) {
+            console.log(`No FCM token found for ${targetUsername}`);
+            return;
+        }
+
+        const callTypeLabel = isVideo ? 'Video Call' : 'Voice Call';
+
+        const message = {
+            token: targetUser.fcmToken,
+            data: {
+                type: 'incoming_call',
+                from: String(callerName || ''),
+                to: String(targetUsername || ''),
+                isVideo: String(Boolean(isVideo)),
+                title: `Incoming ${callTypeLabel}`,
+                body: `${callerName} is calling you...`
+            },
+            android: {
+                priority: 'high',
+                ttl: 30000,
+                notification: {
+                    title: `Incoming ${callTypeLabel}`,
+                    body: `${callerName} is calling you...`,
+                    channelId: 'chatex_calls',
+                    priority: 'max',
+                    defaultSound: true
+                }
+            }
+        };
+
+        const response = await fcmMessaging.send(message);
+        console.log(`FCM call push sent to ${targetUsername}:`, response);
+    } catch (err) {
+        console.error(`FCM push error for ${targetUsername}:`, err.message);
+        if (
+            err.code === 'messaging/registration-token-not-registered' ||
+            err.code === 'messaging/invalid-registration-token'
+        ) {
+            await User.updateOne({ username: targetUsername }, { $set: { fcmToken: '' } });
+        }
+    }
+}
 
 // Socket.io রিয়েল-টাইম চ্যাট ও কলিং লজিক
 const activeUsers = new Map();
@@ -129,6 +226,15 @@ io.on('connection', (socket) => {
     socket.on('join_user', async (username) => {
         activeUsers.set(socket.id, username);
         updateAllFriendsList();
+    });
+
+    socket.on('save_fcm_token', async ({ username, fcmToken }) => {
+        try {
+            if (!username || !fcmToken) return;
+            await User.findOneAndUpdate({ username }, { $set: { fcmToken } });
+        } catch (err) {
+            console.error('Socket save_fcm_token error:', err.message);
+        }
     });
 
     socket.on('search_and_add_friend', async ({ currentUsername, searchPhone }) => {
@@ -154,7 +260,6 @@ io.on('connection', (socket) => {
             currentUser.friends.push(friendToAdd._id);
             await currentUser.save();
 
-            // উভয়পক্ষকে ফ্রেন্ড হিসেবে যুক্ত করা (মিউচুয়াল কানেকশন)
             if (!friendToAdd.friends.includes(currentUser._id)) {
                 friendToAdd.friends.push(currentUser._id);
                 await friendToAdd.save();
@@ -167,7 +272,6 @@ io.on('connection', (socket) => {
         }
     });
 
-    // পুরনো মেসেজ লোড করার নিরাপদ লজিক
     socket.on('load_old_messages', async (data) => {
         try {
             if (!data || !data.user1 || !data.user2) return;
@@ -186,7 +290,6 @@ io.on('connection', (socket) => {
         }
     });
 
-    // চ্যাট মেসেজ রিসিভ, ডাটাবেজে সেভ এবং ইউজারের কাছে পাঠানোর লজিক
     socket.on('chat message', async (data) => {
         try {
             const newMessage = new Message({
@@ -205,17 +308,29 @@ io.on('connection', (socket) => {
                 io.to(receiverSocketId).emit('chat message', data);
             }
             io.to(senderSocketId).emit('chat message', data);
-
         } catch (err) {
             console.log('Message save error:', err);
         }
     });
 
     // কলিং সিগন্যালিং ইভেন্টসমূহ
-    socket.on('call_offer', (data) => {
+    socket.on('call_offer', async (data) => {
+        const callerName = activeUsers.get(socket.id);
         const targetSocketId = Array.from(activeUsers.entries()).find(([id, name]) => name === data.to)?.[0];
+
         if (targetSocketId) {
-            io.to(targetSocketId).emit('incoming_call', { from: activeUsers.get(socket.id), offer: data.offer, isVideo: data.isVideo });
+            io.to(targetSocketId).emit('incoming_call', {
+                from: callerName,
+                offer: data.offer,
+                isVideo: data.isVideo
+            });
+        } else if (data.to && callerName) {
+            // ইউজার সকেটে কানেক্টেড না থাকলে (অ্যাপ ব্যাকগ্রাউন্ড বা বন্ধ থাকলে) FCM পুশ পাঠাবে
+            await sendIncomingCallPush({
+                targetUsername: data.to,
+                callerName,
+                isVideo: data.isVideo
+            });
         }
     });
 
