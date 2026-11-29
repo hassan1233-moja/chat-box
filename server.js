@@ -29,24 +29,27 @@ app.use('/uploads', express.static(path.join(__dirname, 'uploads'))); // ব্�
 // Firebase Admin SDK কনফিগারেশন (Render Environment Variables থেকে)
 let fcmMessaging = null;
 try {
-    if (
-        process.env.FIREBASE_PROJECT_ID &&
-        process.env.FIREBASE_CLIENT_EMAIL &&
-        process.env.FIREBASE_PRIVATE_KEY
-    ) {
+    const projectId = (process.env.FIREBASE_PROJECT_ID || '').trim();
+    const clientEmail = (process.env.FIREBASE_CLIENT_EMAIL || '').trim();
+    const rawPrivateKey = (process.env.FIREBASE_PRIVATE_KEY || '').trim();
+    const formattedPrivateKey = rawPrivateKey.includes('\\n')
+        ? rawPrivateKey.replace(/\\n/g, '\n').trim()
+        : rawPrivateKey;
+
+    if (projectId && clientEmail && formattedPrivateKey) {
         if (!admin.apps.length) {
             admin.initializeApp({
                 credential: admin.credential.cert({
-                    projectId: process.env.FIREBASE_PROJECT_ID,
-                    clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
-                    privateKey: process.env.FIREBASE_PRIVATE_KEY.replace(/\\n/g, '\n')
+                    projectId,
+                    clientEmail,
+                    privateKey: formattedPrivateKey
                 })
             });
         }
         fcmMessaging = admin.messaging();
         console.log('Firebase Admin SDK Initialized Successfully!');
     } else {
-        console.log('Firebase Admin env variables missing. Push notifications disabled.');
+        console.log('Firebase Admin env variables missing or empty. Push notifications disabled.');
     }
 } catch (err) {
     console.error('Firebase Admin Initialization Error:', err.message);
@@ -363,15 +366,19 @@ io.on('connection', (socket) => {
 
 async function updateAllFriendsList() {
     for (let [socketId, username] of activeUsers.entries()) {
-        const user = await User.findOne({ username }).populate('friends', 'username phone profilePic');
-        if (user) {
-            const friendsData = user.friends.map(f => ({
-                username: f.username,
-                phone: f.phone,
-                profilePic: f.profilePic || '',
-                isOnline: Array.from(activeUsers.values()).includes(f.username)
-            }));
-            io.to(socketId).emit('update_friend_list', friendsData);
+        try {
+            const user = await User.findOne({ username }).populate('friends', 'username phone profilePic');
+            if (user) {
+                const friendsData = user.friends.map(f => ({
+                    username: f.username,
+                    phone: f.phone,
+                    profilePic: f.profilePic || '',
+                    isOnline: Array.from(activeUsers.values()).includes(f.username)
+                }));
+                io.to(socketId).emit('update_friend_list', friendsData);
+            }
+        } catch (err) {
+            console.error('updateAllFriendsList error:', err.message);
         }
     }
 }
