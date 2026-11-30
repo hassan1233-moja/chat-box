@@ -55,6 +55,7 @@ try {
     }
 } catch (err) {
     console.error('Firebase Admin Initialization Error:', err.message);
+    console.error(err.stack);
 }
 
 // Cloudinary কনফিগারেশন (.env ফাইল থেকে ভ্যালুগুলো রিড করবে)
@@ -119,6 +120,7 @@ app.post('/api/auth/quick-login', async (req, res) => {
             });
         }
     } catch (err) {
+        console.error(err.stack);
         res.status(500).json({ message: 'Server Error: ' + err.message });
     }
 });
