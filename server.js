@@ -32,12 +32,23 @@ let fcmMessaging = null;
 try {
     const projectId = (process.env.FIREBASE_PROJECT_ID || '').trim();
     const clientEmail = (process.env.FIREBASE_CLIENT_EMAIL || '').trim();
-    const rawPrivateKey = (process.env.FIREBASE_PRIVATE_KEY || '').trim();
+    let rawPrivateKey = (process.env.FIREBASE_PRIVATE_KEY || '').trim();
 
     if (projectId && clientEmail && rawPrivateKey) {
-        const formattedPrivateKey = rawPrivateKey.startsWith('-----BEGIN')
-            ? rawPrivateKey.replace(/\\n/g, '\n').trim()
-            : Buffer.from(rawPrivateKey, 'base64').toString('utf8').trim();
+        // শুরু বা শেষে বাড়তি কোটেশন থাকলে সরিয়ে ফেলা
+        if (
+            (rawPrivateKey.startsWith('"') && rawPrivateKey.endsWith('"')) ||
+            (rawPrivateKey.startsWith("'") && rawPrivateKey.endsWith("'"))
+        ) {
+            rawPrivateKey = rawPrivateKey.slice(1, -1);
+        }
+
+        // Base64 হলে ডিকোড করা, নাহলে \n কে আসল newline-এ রূপান্তর করা
+        const decodedKey = rawPrivateKey.includes('BEGIN PRIVATE KEY')
+            ? rawPrivateKey.replace(/\\n/g, '\n')
+            : Buffer.from(rawPrivateKey, 'base64').toString('utf8');
+
+        const formattedPrivateKey = decodedKey.replace(/\r\n/g, '\n').trim();
 
         const appInstance = getApps().length === 0
             ? initializeApp({
