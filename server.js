@@ -20,7 +20,11 @@ const Message = require('./models/Message');
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server);
+const io = new Server(server, {
+    cors: { origin: '*' },
+    pingInterval: 10000,
+    pingTimeout: 5000
+});
 
 app.use(cors());
 app.use(express.json());
@@ -35,7 +39,6 @@ try {
     let rawPrivateKey = (process.env.FIREBASE_PRIVATE_KEY || '').trim();
 
     if (projectId && clientEmail && rawPrivateKey) {
-        // শুরু বা শেষে বাড়তি কোটেশন থাকলে সরিয়ে ফেলা
         if (
             (rawPrivateKey.startsWith('"') && rawPrivateKey.endsWith('"')) ||
             (rawPrivateKey.startsWith("'") && rawPrivateKey.endsWith("'"))
@@ -43,7 +46,6 @@ try {
             rawPrivateKey = rawPrivateKey.slice(1, -1);
         }
 
-        // Base64 হলে ডিকোড করা, নাহলে \n কে আসল newline-এ রূপান্তর করা
         const decodedKey = rawPrivateKey.includes('BEGIN PRIVATE KEY')
             ? rawPrivateKey.replace(/\\n/g, '\n')
             : Buffer.from(rawPrivateKey, 'base64').toString('utf8');
@@ -69,6 +71,7 @@ try {
     console.error('Firebase Admin Initialization Error:', err.message);
     console.error(err.stack);
 }
+
 // Cloudinary কনফিগারেশন (.env ফাইল থেকে ভ্যালুগুলো রিড করবে)
 cloudinary.config({
     cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
@@ -80,9 +83,9 @@ cloudinary.config({
 const storage = new CloudinaryStorage({
     cloudinary: cloudinary,
     params: {
-        folder: 'chatex_uploads', // ক্লাউডিনারিতে যে ফোল্ডারে ফাইলগুলো জমা হবে
+        folder: 'chatex_uploads',
         allowed_formats: ['jpg', 'png', 'jpeg', 'webp', 'webm', 'mp4', 'mp3'],
-        resource_type: 'auto' // ইমেজ, ভিডিও, অডিও বা যেকোনো ফাইল স্বয়ংক্রিয়ভাবে ডিটেক্ট করবে
+        resource_type: 'auto'
     },
 });
 
@@ -161,7 +164,7 @@ app.post('/api/user/fcm-token', async (req, res) => {
     }
 });
 
-// ৩. প্রফাইল আপডেট রাউট
+// প্রফাইল আপডেট রাউট
 app.post('/api/user/update', async (req, res) => {
     try {
         const { currentPhone, newUsername, newPhone, newProfilePic } = req.body;
@@ -179,7 +182,7 @@ app.post('/api/user/update', async (req, res) => {
     }
 });
 
-// ৪. ফাইল/ছবি/ভয়েস আপলোড রাউট (Cloudinary URL রিটার্ন করবে)
+// ফাইল/ছবি/ভয়েস আপলোড রাউট (Cloudinary URL রিটার্ন করবে)
 app.post('/api/upload', upload.single('file'), (req, res) => {
     if (!req.file) {
         return res.status(400).json({ message: 'কোনো ফাইল আপলোড করা হয়নি!' });
@@ -188,7 +191,7 @@ app.post('/api/upload', upload.single('file'), (req, res) => {
     res.json({ fileUrl, fileType: req.file.mimetype });
 });
 
-// ইনকামিং কলের জন্য হাই-প্রায়োরিটি FCM পুশ পাঠানোর হেল্পার ফাংশন
+// ইনকামিং কলের জন্য হাই-প্রায়োরিটি data-only FCM পুশ পাঠানোর হেল্পার ফাংশন
 async function sendIncomingCallPush({ targetUsername, callerName, isVideo }) {
     if (!fcmMessaging) return;
 
@@ -201,6 +204,8 @@ async function sendIncomingCallPush({ targetUsername, callerName, isVideo }) {
 
         const callTypeLabel = isVideo ? 'Video Call' : 'Voice Call';
 
+        // android.notification বাদ দিয়ে শুধু data পেলোড পাঠানো হচ্ছে,
+        // যাতে অ্যাপ বন্ধ বা ব্যাকগ্রাউন্ডে থাকলেও ChatexMessagingService ট্রিগার হয়
         const message = {
             token: targetUser.fcmToken,
             data: {
@@ -209,23 +214,17 @@ async function sendIncomingCallPush({ targetUsername, callerName, isVideo }) {
                 to: String(targetUsername || ''),
                 isVideo: String(Boolean(isVideo)),
                 title: `Incoming ${callTypeLabel}`,
-                body: `${callerName} is calling you...`
+                body: `${callerName} is calling you...`,
+                timestamp: String(Date.now())
             },
             android: {
                 priority: 'high',
-                ttl: 30000,
-                notification: {
-                    title: `Incoming ${callTypeLabel}`,
-                    body: `${callerName} is calling you...`,
-                    channelId: 'chatex_calls',
-                    priority: 'max',
-                    defaultSound: true
-                }
+                ttl: 45000
             }
         };
 
         const response = await fcmMessaging.send(message);
-        console.log(`FCM call push sent to ${targetUsername}:`, response);
+        console.log(`FCM data-only call push sent to ${targetUsername}:`, response);
     } catch (err) {
         console.error(`FCM push error for ${targetUsername}:`, err.message);
         if (
@@ -239,6 +238,17 @@ async function sendIncomingCallPush({ targetUsername, callerName, isVideo }) {
 
 // Socket.io রিয়েল-টাইম চ্যাট ও কলিং লজিক
 const activeUsers = new Map();
+const pendingCalls = new Map(); // অফলাইন ইউজারের ইনকামিং কল offer ও ICE candidates জমা রাখার জন্য
+const PENDING_CALL_TTL_MS = 45000;
+
+function clearPendingCall(targetUsername) {
+    if (!targetUsername || !pendingCalls.has(targetUsername)) return;
+    const existing = pendingCalls.get(targetUsername);
+    if (existing.timer) {
+        clearTimeout(existing.timer);
+    }
+    pendingCalls.delete(targetUsername);
+}
 
 io.on('connection', (socket) => {
     socket.on('join_user', async (username) => {
@@ -343,7 +353,22 @@ io.on('connection', (socket) => {
                 isVideo: data.isVideo
             });
         } else if (data.to && callerName) {
-            // ইউজার সকেটে কানেক্টেড না থাকলে (অ্যাপ ব্যাকগ্রাউন্ড বা বন্ধ থাকলে) FCM পুশ পাঠাবে
+            // রিসিভার অফলাইন থাকলে offer-টি ৪৫ সেকেন্ডের জন্য সেভ করে রাখা হচ্ছে
+            clearPendingCall(data.to);
+            const timer = setTimeout(() => {
+                pendingCalls.delete(data.to);
+            }, PENDING_CALL_TTL_MS);
+
+            pendingCalls.set(data.to, {
+                from: callerName,
+                to: data.to,
+                offer: data.offer,
+                isVideo: Boolean(data.isVideo),
+                candidates: [],
+                createdAt: Date.now(),
+                timer
+            });
+
             await sendIncomingCallPush({
                 targetUsername: data.to,
                 callerName,
@@ -352,7 +377,34 @@ io.on('connection', (socket) => {
         }
     });
 
+    // রিসিভার নেটিভ পপআপ থেকে Accept চাপলে অ্যাপ খুলে এই ইভেন্টে পেন্ডিং offer চেয়ে নেবে
+    socket.on('get_pending_call', ({ username, from }) => {
+        const currentUser = username || activeUsers.get(socket.id);
+        if (!currentUser) return;
+
+        const pending = pendingCalls.get(currentUser);
+        if (pending && (!from || pending.from === from)) {
+            socket.emit('pending_call_data', {
+                from: pending.from,
+                offer: pending.offer,
+                isVideo: pending.isVideo,
+                candidates: pending.candidates
+            });
+            clearPendingCall(currentUser);
+        } else {
+            socket.emit('pending_call_not_found', {
+                from: from || '',
+                message: 'কলটি আর সক্রিয় নেই বা সময় শেষ হয়ে গেছে।'
+            });
+        }
+    });
+
     socket.on('call_answer', (data) => {
+        const answererName = activeUsers.get(socket.id);
+        if (answererName) {
+            clearPendingCall(answererName);
+        }
+
         const targetSocketId = Array.from(activeUsers.entries()).find(([id, name]) => name === data.to)?.[0];
         if (targetSocketId) {
             io.to(targetSocketId).emit('call_answered', { answer: data.answer });
@@ -360,13 +412,28 @@ io.on('connection', (socket) => {
     });
 
     socket.on('ice_candidate', (data) => {
+        const senderName = activeUsers.get(socket.id);
         const targetSocketId = Array.from(activeUsers.entries()).find(([id, name]) => name === data.to)?.[0];
+
         if (targetSocketId) {
             io.to(targetSocketId).emit('ice_candidate', { candidate: data.candidate });
+        } else if (data.to && pendingCalls.has(data.to)) {
+            const pending = pendingCalls.get(data.to);
+            if (!senderName || pending.from === senderName) {
+                pending.candidates.push(data.candidate);
+            }
         }
     });
 
     socket.on('end_call', (data) => {
+        const senderName = activeUsers.get(socket.id);
+        if (data && data.to) {
+            clearPendingCall(data.to);
+        }
+        if (senderName) {
+            clearPendingCall(senderName);
+        }
+
         const targetSocketId = Array.from(activeUsers.entries()).find(([id, name]) => name === data.to)?.[0];
         if (targetSocketId) {
             io.to(targetSocketId).emit('end_call');
@@ -374,6 +441,16 @@ io.on('connection', (socket) => {
     });
 
     socket.on('disconnect', () => {
+        const disconnectedUser = activeUsers.get(socket.id);
+        if (disconnectedUser) {
+            // কলার ডিসকানেক্ট হয়ে গেলে তার পেন্ডিং কল মুছে ফেলা
+            for (const [targetUser, callInfo] of pendingCalls.entries()) {
+                if (callInfo.from === disconnectedUser) {
+                    clearPendingCall(targetUser);
+                }
+            }
+        }
+
         activeUsers.delete(socket.id);
         updateAllFriendsList();
     });
@@ -400,4 +477,3 @@ async function updateAllFriendsList() {
 
 const PORT = process.env.PORT || 5000;
 server.listen(PORT, () => console.log(`Server running on port ${PORT}`));
-

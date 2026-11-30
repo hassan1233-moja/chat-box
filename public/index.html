@@ -421,13 +421,13 @@
                 <div>
                     <p style="text-align:center; font-size:12px; margin:2px;">My
                         Camera</p>
-                    <video id="local-video" autoplay muted></video>
+                    <video id="local-video" autoplay muted playsinline></video>
                 </div>
                 <div>
                     <p
                         style="text-align:center; font-size:12px; margin:2px;">Friend's
                         Camera</p>
-                    <video id="remote-video" autoplay></video>
+                    <video id="remote-video" autoplay playsinline></video>
                 </div>
             </div>
             <div style="display: flex; gap: 15px;">
@@ -470,6 +470,14 @@
         const profileAvatarLg = document.getElementById('profile-avatar-lg');
         const profileMsg = document.getElementById('profile-msg');
 
+        const callScreen = document.getElementById('call-screen');
+        const callStatusMsg = document.getElementById('call-status-msg');
+        const callTimerDisplay = document.getElementById('call-timer');
+        const localVideo = document.getElementById('local-video');
+        const remoteVideo = document.getElementById('remote-video');
+        const endCallBtn = document.getElementById('end-call-btn');
+        const acceptCallBtn = document.getElementById('accept-call-btn');
+
         let socket;
         let currentUsername = '';
         let activeChatUser = null;
@@ -480,8 +488,14 @@
         let latestFcmToken = localStorage.getItem('fcmToken') || '';
         let pushListenersRegistered = false;
 
+        let peerConnection = null;
+        let localStream = null;
+        let pendingIceCandidates = [];
+        let pendingNativeCallRequest = null;
+        const rtcConfig = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+
         function getApiUrl(endpointPath) {
-            if (window.location.protocol === 'file:' || window.location.hostname === 'localhost' && window.location.port !== '5000') {
+            if (window.location.protocol === 'file:' || (window.location.hostname === 'localhost' && window.location.port !== '5000')) {
                 return `${SERVER_BASE_URL}${endpointPath}`;
             }
             return endpointPath;
@@ -494,6 +508,161 @@
                 ? window.Capacitor.Plugins.PushNotifications
                 : null;
         }
+
+        function startCallTimer() {
+            stopCallTimer();
+            callSeconds = 0;
+            callTimerDisplay.textContent = "00:00";
+            callTimerInterval = setInterval(() => {
+                callSeconds++;
+                let mins = Math.floor(callSeconds / 60).toString().padStart(2, '0');
+                let secs = (callSeconds % 60).toString().padStart(2, '0');
+                callTimerDisplay.textContent = `${mins}:${secs}`;
+            }, 1000);
+        }
+
+        function stopCallTimer() {
+            clearInterval(callTimerInterval);
+            callTimerInterval = null;
+            callTimerDisplay.textContent = "00:00";
+        }
+
+        function playSound(type) {
+            stopSound();
+            let audioUrl = '';
+            if (type === 'ring') {
+                audioUrl = 'https://assets.mixkit.co/active_storage/sfx/1359/1359-preview.mp3';
+            } else if (type === 'msg') {
+                audioUrl = 'https://assets.mixkit.co/active_storage/sfx/2354/2354-preview.mp3';
+            }
+            
+            if (audioUrl) {
+                activeRingAudio = new Audio(audioUrl);
+                if (type === 'ring') {
+                    activeRingAudio.loop = true;
+                } else {
+                    activeRingAudio.loop = false;
+                    activeRingAudio.onended = () => { activeRingAudio = null; };
+                }
+                activeRingAudio.play().catch(e => console.log('Audio play error:', e));
+            }
+        }
+
+        function stopSound() {
+            if (activeRingAudio) {
+                activeRingAudio.pause();
+                activeRingAudio.currentTime = 0;
+                activeRingAudio = null;
+            }
+        }
+
+        function closeCall() {
+            if (localStream) {
+                localStream.getTracks().forEach(track => track.stop());
+                localStream = null;
+            }
+            if (peerConnection) {
+                peerConnection.close();
+                peerConnection = null;
+            }
+            pendingIceCandidates = [];
+            localVideo.srcObject = null;
+            remoteVideo.srcObject = null;
+            stopCallTimer();
+            stopSound();
+            callScreen.style.display = 'none';
+            acceptCallBtn.classList.add('hidden');
+        }
+
+        async function flushPendingIceCandidates() {
+            if (!peerConnection || !peerConnection.remoteDescription) return;
+            while (pendingIceCandidates.length > 0) {
+                const cand = pendingIceCandidates.shift();
+                try {
+                    await peerConnection.addIceCandidate(new RTCIceCandidate(cand));
+                } catch (e) {
+                    console.log('ICE error:', e);
+                }
+            }
+        }
+
+        async function setupPeerConnection(isVideo, targetUser) {
+            localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: isVideo });
+            localVideo.srcObject = localStream;
+
+            peerConnection = new RTCPeerConnection(rtcConfig);
+            localStream.getTracks().forEach(track => peerConnection.addTrack(track, localStream));
+
+            peerConnection.ontrack = event => {
+                if (event.streams && event.streams[0]) {
+                    remoteVideo.srcObject = event.streams[0];
+                }
+            };
+
+            peerConnection.onicecandidate = event => {
+                if (event.candidate && socket && socket.connected) {
+                    socket.emit('ice_candidate', { to: targetUser, candidate: event.candidate });
+                }
+            };
+        }
+
+        async function answerIncomingCall({ from, offer, isVideo, initialCandidates }) {
+            if (!from || !offer) return;
+            activeChatUser = from;
+            acceptCallBtn.classList.add('hidden');
+            callScreen.style.display = 'flex';
+            callStatusMsg.textContent = `Connected with ${from}`;
+            stopSound();
+            startCallTimer();
+
+            try {
+                await setupPeerConnection(Boolean(isVideo), from);
+                await peerConnection.setRemoteDescription(new RTCSessionDescription(offer));
+
+                if (Array.isArray(initialCandidates) && initialCandidates.length > 0) {
+                    pendingIceCandidates = pendingIceCandidates.concat(initialCandidates);
+                }
+                await flushPendingIceCandidates();
+
+                const answer = await peerConnection.createAnswer();
+                await peerConnection.setLocalDescription(answer);
+                if (socket && socket.connected) {
+                    socket.emit('call_answer', { to: from, answer });
+                }
+            } catch (err) {
+                alert('কল রিসিভ করতে সমস্যা হয়েছে (ক্যামেরা/মাইক্রোফোন চেক করুন)!');
+                closeCall();
+            }
+        }
+
+        function requestPendingCallFromServer(callPayload) {
+            const uname = currentUsername || localStorage.getItem('username');
+            if (!uname) return;
+            pendingNativeCallRequest = callPayload || { from: '', isVideo: false };
+
+            if (socket && socket.connected) {
+                socket.emit('get_pending_call', {
+                    username: uname,
+                    from: pendingNativeCallRequest.from || ''
+                });
+            }
+        }
+
+        // নেটিভ IncomingCallActivity থেকে Accept চাপলে এটি কল হয়
+        window.onNativeCallAccepted = function(payload) {
+            const from = payload && payload.from ? payload.from : '';
+            const isVideo = Boolean(payload && payload.isVideo);
+
+            if (from) {
+                activeChatUser = from;
+            }
+            callScreen.style.display = 'flex';
+            callStatusMsg.textContent = `Connecting call with ${from || 'Friend'}...`;
+            acceptCallBtn.classList.add('hidden');
+            stopSound();
+
+            requestPendingCallFromServer({ from, isVideo });
+        };
 
         async function registerFcmTokenOnServer(token, usernameOverride) {
             const targetUsername = usernameOverride || currentUsername || localStorage.getItem('username');
@@ -545,17 +714,17 @@
                     await PushNotifications.addListener('pushNotificationReceived', (notification) => {
                         const data = (notification && notification.data) || {};
                         if (data.type === 'incoming_call' && data.from) {
-                            playSound('ring');
+                            activeChatUser = data.from;
                         }
                     });
 
                     await PushNotifications.addListener('pushNotificationActionPerformed', (event) => {
                         const data = (event && event.notification && event.notification.data) || {};
-                        if (data.type === 'incoming_call' && data.from) {
-                            activeChatUser = data.from;
-                            if (socket && socket.connected) {
-                                socket.emit('join_user', currentUsername || localStorage.getItem('username'));
-                            }
+                        if (data.type === 'incoming_call') {
+                            window.onNativeCallAccepted({
+                                from: data.from || '',
+                                isVideo: data.isVideo === 'true'
+                            });
                         }
                     });
                 }
@@ -582,35 +751,6 @@
                 }
             } catch (err) {
                 console.log('Push init error:', err.message);
-            }
-        }
-
-        function playSound(type) {
-            stopSound();
-            let audioUrl = '';
-            if (type === 'ring') {
-                audioUrl = 'https://assets.mixkit.co/active_storage/sfx/1359/1359-preview.mp3';
-            } else if (type === 'msg') {
-                audioUrl = 'https://assets.mixkit.co/active_storage/sfx/2354/2354-preview.mp3';
-            }
-            
-            if (audioUrl) {
-                activeRingAudio = new Audio(audioUrl);
-                if (type === 'ring') {
-                    activeRingAudio.loop = true;
-                } else {
-                    activeRingAudio.loop = false;
-                    activeRingAudio.onended = () => { activeRingAudio = null; };
-                }
-                activeRingAudio.play().catch(e => console.log('Audio play error:', e));
-            }
-        }
-
-        function stopSound() {
-            if (activeRingAudio) {
-                activeRingAudio.pause();
-                activeRingAudio.currentTime = 0;
-                activeRingAudio = null;
             }
         }
 
@@ -681,6 +821,13 @@
 
             if (latestFcmToken) {
                 registerFcmTokenOnServer(latestFcmToken, username);
+            }
+
+            // MainActivity.java থেকে আগেই কোনো কল অ্যাক্সেপ্ট ডেটা সেট হয়ে থাকলে সেটি প্রসেস করা
+            if (window.__pendingNativeCall) {
+                const queued = window.__pendingNativeCall;
+                window.__pendingNativeCall = null;
+                window.onNativeCallAccepted(queued);
             }
         }
 
@@ -841,6 +988,12 @@
                 if (activeChatUser) {
                     socket.emit('load_old_messages', { user1: username, user2: activeChatUser });
                 }
+                if (pendingNativeCallRequest) {
+                    socket.emit('get_pending_call', {
+                        username,
+                        from: pendingNativeCallRequest.from || ''
+                    });
+                }
             }
 
             socket.off('connect');
@@ -879,6 +1032,8 @@
             socket.off('old_messages_loaded');
             socket.off('chat message');
             socket.off('incoming_call');
+            socket.off('pending_call_data');
+            socket.off('pending_call_not_found');
             socket.off('call_answered');
             socket.off('ice_candidate');
             socket.off('end_call');
@@ -1095,54 +1250,16 @@
 
             const startVoiceCallBtn = document.getElementById('start-voice-call');
             const startVideoCallBtn = document.getElementById('start-video-call');
-            const callScreen = document.getElementById('call-screen');
-            const callStatusMsg = document.getElementById('call-status-msg');
-            const callTimerDisplay = document.getElementById('call-timer');
-            const localVideo = document.getElementById('local-video');
-            const remoteVideo = document.getElementById('remote-video');
-            const endCallBtn = document.getElementById('end-call-btn');
-            const acceptCallBtn = document.getElementById('accept-call-btn');
-
-            let peerConnection;
-            let localStream;
-            const rtcConfig = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
-
-            function startCallTimer() {
-                callSeconds = 0;
-                callTimerDisplay.textContent = "00:00";
-                callTimerInterval = setInterval(() => {
-                    callSeconds++;
-                    let mins = Math.floor(callSeconds / 60).toString().padStart(2, '0');
-                    let secs = (callSeconds % 60).toString().padStart(2, '0');
-                    callTimerDisplay.textContent = `${mins}:${secs}`;
-                }, 1000);
-            }
-
-            function stopCallTimer() {
-                clearInterval(callTimerInterval);
-                callTimerDisplay.textContent = "00:00";
-            }
 
             async function startCall(isVideo) {
                 if (!activeChatUser) { alert('আগে চ্যাট ওপেন করুন!'); return; }
+                closeCall();
                 callScreen.style.display = 'flex';
                 callStatusMsg.textContent = `Calling ${activeChatUser}...`;
                 playSound('ring');
 
                 try {
-                    localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: isVideo });
-                    localVideo.srcObject = localStream;
-
-                    peerConnection = new RTCPeerConnection(rtcConfig);
-                    localStream.getTracks().forEach(track => peerConnection.addTrack(track, localStream));
-
-                    peerConnection.ontrack = event => { remoteVideo.srcObject = event.streams[0]; };
-                    peerConnection.onicecandidate = event => {
-                        if (event.candidate) {
-                            socket.emit('ice_candidate', { to: activeChatUser, candidate: event.candidate });
-                        }
-                    };
-
+                    await setupPeerConnection(isVideo, activeChatUser);
                     const offer = await peerConnection.createOffer();
                     await peerConnection.setLocalDescription(offer);
                     socket.emit('call_offer', { to: activeChatUser, offer, isVideo });
@@ -1163,56 +1280,64 @@
                 acceptCallBtn.classList.remove('hidden');
 
                 acceptCallBtn.onclick = async () => {
-                    acceptCallBtn.classList.add('hidden');
-                    callStatusMsg.textContent = `Connected with ${from}`;
-                    stopSound();
-                    startCallTimer();
-
-                    localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: isVideo });
-                    localVideo.srcObject = localStream;
-
-                    peerConnection = new RTCPeerConnection(rtcConfig);
-                    localStream.getTracks().forEach(track => peerConnection.addTrack(track, localStream));
-
-                    peerConnection.ontrack = event => { remoteVideo.srcObject = event.streams[0]; };
-                    peerConnection.onicecandidate = event => {
-                        if (event.candidate) socket.emit('ice_candidate', { to: from, candidate: event.candidate });
-                    };
-
-                    await peerConnection.setRemoteDescription(new RTCSessionDescription(offer));
-                    const answer = await peerConnection.createAnswer();
-                    await peerConnection.setLocalDescription(answer);
-                    socket.emit('call_answer', { to: from, answer });
+                    await answerIncomingCall({ from, offer, isVideo });
                 };
             });
 
+            socket.on('pending_call_data', async ({ from, offer, isVideo, candidates }) => {
+                pendingNativeCallRequest = null;
+                await answerIncomingCall({
+                    from,
+                    offer,
+                    isVideo,
+                    initialCandidates: candidates
+                });
+            });
+
+            socket.on('pending_call_not_found', ({ message }) => {
+                pendingNativeCallRequest = null;
+                callStatusMsg.textContent = message || 'কলটি আর সক্রিয় নেই।';
+                setTimeout(() => {
+                    if (!peerConnection) {
+                        closeCall();
+                    }
+                }, 1500);
+            });
+
             socket.on('call_answered', async ({ answer }) => {
+                if (!peerConnection) return;
                 await peerConnection.setRemoteDescription(new RTCSessionDescription(answer));
+                await flushPendingIceCandidates();
                 callStatusMsg.textContent = `Connected!`;
                 stopSound();
                 startCallTimer();
             });
 
             socket.on('ice_candidate', async ({ candidate }) => {
-                if (peerConnection) await peerConnection.addIceCandidate(new RTCIceCandidate(candidate));
+                if (!candidate) return;
+                if (peerConnection && peerConnection.remoteDescription) {
+                    try {
+                        await peerConnection.addIceCandidate(new RTCIceCandidate(candidate));
+                    } catch (e) {
+                        console.log('ICE error:', e);
+                    }
+                } else {
+                    pendingIceCandidates.push(candidate);
+                }
             });
 
-            function closeCall() {
-                if (localStream) localStream.getTracks().forEach(track => track.stop());
-                if (peerConnection) peerConnection.close();
-                peerConnection = null;
-                stopCallTimer();
-                stopSound();
-                callScreen.style.display = 'none';
-                acceptCallBtn.classList.add('hidden');
-            }
-
             endCallBtn.onclick = () => {
-                socket.emit('end_call', { to: activeChatUser });
+                pendingNativeCallRequest = null;
+                if (activeChatUser && socket && socket.connected) {
+                    socket.emit('end_call', { to: activeChatUser });
+                }
                 closeCall();
             };
 
-            socket.on('end_call', () => { closeCall(); });
+            socket.on('end_call', () => {
+                pendingNativeCallRequest = null;
+                closeCall();
+            });
         }
 
         function renderMessage(msg, currentUsername, chatBoxContainer) {

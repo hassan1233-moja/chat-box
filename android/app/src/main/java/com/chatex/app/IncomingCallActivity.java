@@ -1,0 +1,174 @@
+package com.chatex.app;
+
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Color;
+import android.media.Ringtone;
+import android.media.RingtoneManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Vibrator;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import androidx.appcompat.app.AppCompatActivity;
+
+public class IncomingCallActivity extends AppCompatActivity {
+
+    public static final String EXTRA_CALLER_NAME = "extra_caller_name";
+    public static final String EXTRA_IS_VIDEO = "extra_is_video";
+
+    private Ringtone ringtone;
+    private Vibrator vibrator;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true);
+            setTurnScreenOn(true);
+        }
+        getWindow().addFlags(
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON |
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED |
+                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+        );
+
+        String callerName = getIntent().getStringExtra(EXTRA_CALLER_NAME);
+        if (callerName == null || callerName.isEmpty()) {
+            callerName = "Unknown Caller";
+        }
+        boolean isVideo = getIntent().getBooleanExtra(EXTRA_IS_VIDEO, false);
+
+        startRingtoneAndVibration();
+        buildCallUI(callerName, isVideo);
+    }
+
+    private void buildCallUI(final String callerName, final boolean isVideo) {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setGravity(Gravity.CENTER);
+        root.setBackgroundColor(Color.parseColor("#141E26"));
+        root.setPadding(48, 80, 48, 80);
+
+        TextView typeView = new TextView(this);
+        typeView.setText(isVideo ? "Incoming Video Call" : "Incoming Voice Call");
+        typeView.setTextColor(Color.parseColor("#1ABC9C"));
+        typeView.setTextSize(18f);
+        typeView.setGravity(Gravity.CENTER);
+
+        TextView nameView = new TextView(this);
+        nameView.setText(callerName);
+        nameView.setTextColor(Color.WHITE);
+        nameView.setTextSize(30f);
+        nameView.setGravity(Gravity.CENTER);
+        nameView.setPadding(0, 24, 0, 120);
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setGravity(Gravity.CENTER);
+
+        Button declineBtn = new Button(this);
+        declineBtn.setText("Decline");
+        declineBtn.setBackgroundColor(Color.parseColor("#E74C3C"));
+        declineBtn.setTextColor(Color.WHITE);
+        declineBtn.setPadding(48, 24, 48, 24);
+
+        LinearLayout.LayoutParams spacer = new LinearLayout.LayoutParams(48, LinearLayout.LayoutParams.WRAP_CONTENT);
+        View gapView = new View(this);
+        gapView.setLayoutParams(spacer);
+
+        Button acceptBtn = new Button(this);
+        acceptBtn.setText("Accept");
+        acceptBtn.setBackgroundColor(Color.parseColor("#2ECC71"));
+        acceptBtn.setTextColor(Color.WHITE);
+        acceptBtn.setPadding(48, 24, 48, 24);
+
+        declineBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                stopRingtoneAndVibration();
+                finish();
+            }
+        });
+
+        acceptBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                stopRingtoneAndVibration();
+                Intent intent = new Intent(IncomingCallActivity.this, MainActivity.class);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                intent.putExtra("accepted_call_from", callerName);
+                intent.putExtra("accepted_call_is_video", isVideo);
+                startActivity(intent);
+                finish();
+            }
+        });
+
+        btnRow.addView(declineBtn);
+        btnRow.addView(gapView);
+        btnRow.addView(acceptBtn);
+
+        root.addView(typeView);
+        root.addView(nameView);
+        root.addView(btnRow);
+
+        setContentView(root);
+    }
+
+    private void startRingtoneAndVibration() {
+        try {
+            Uri ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
+            if (ringUri == null) {
+                ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+            }
+            ringtone = RingtoneManager.getRingtone(getApplicationContext(), ringUri);
+            if (ringtone != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    ringtone.setLooping(true);
+                }
+                ringtone.play();
+            }
+        } catch (Exception ignored) {
+        }
+
+        try {
+            vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+            if (vibrator != null && vibrator.hasVibrator()) {
+                long[] pattern = {0, 800, 600};
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    vibrator.vibrate(android.os.VibrationEffect.createWaveform(pattern, 0));
+                } else {
+                    vibrator.vibrate(pattern, 0);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void stopRingtoneAndVibration() {
+        try {
+            if (ringtone != null && ringtone.isPlaying()) {
+                ringtone.stop();
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            if (vibrator != null) {
+                vibrator.cancel();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        stopRingtoneAndVibration();
+        super.onDestroy();
+    }
+}
