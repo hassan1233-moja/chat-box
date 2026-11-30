@@ -34,12 +34,11 @@ try {
     const rawPrivateKey = (process.env.FIREBASE_PRIVATE_KEY || '').trim();
 
     if (projectId && clientEmail && rawPrivateKey) {
-        // যদি Base64 ফরম্যাটে থাকে তবে ডিকোড করবে, নাহলে সাধারণ স্ট্রিং হিসেবে নেবে
         const formattedPrivateKey = rawPrivateKey.startsWith('-----BEGIN')
-            ? rawPrivateKey.replace(/\\n/g, '\n')
-            : Buffer.from(rawPrivateKey, 'base64').toString('utf8');
+            ? rawPrivateKey.replace(/\\n/g, '\n').trim()
+            : Buffer.from(rawPrivateKey, 'base64').toString('utf8').trim();
 
-        if (!admin.apps.length) {
+        if (!admin.apps || admin.apps.length === 0) {
             admin.initializeApp({
                 credential: admin.credential.cert({
                     projectId,
@@ -389,3 +388,4 @@ async function updateAllFriendsList() {
 
 const PORT = process.env.PORT || 5000;
 server.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+
