@@ -26,7 +26,10 @@ public class ChatexMessagingService extends FirebaseMessagingService {
 
         String type = data.get("type");
         if ("incoming_call".equals(type)) {
-            String from = data.get("from");
+            String from = data.get("callerName");
+            if (from == null || from.isEmpty()) {
+                from = data.get("fromUser");
+            }
             if (from == null || from.isEmpty()) {
                 from = "Friend";
             }

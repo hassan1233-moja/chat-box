@@ -204,13 +204,13 @@ async function sendIncomingCallPush({ targetUsername, callerName, isVideo }) {
 
         const callTypeLabel = isVideo ? 'Video Call' : 'Voice Call';
 
-        // android.notification বাদ দিয়ে শুধু data পেলোড পাঠানো হচ্ছে,
-        // যাতে অ্যাপ বন্ধ বা ব্যাকগ্রাউন্ডে থাকলেও ChatexMessagingService ট্রিগার হয়
+        // 'from' একটি FCM সংরক্ষিত কি, তাই data পেলোডে callerName ও fromUser ব্যবহার করা হচ্ছে
         const message = {
             token: targetUser.fcmToken,
             data: {
                 type: 'incoming_call',
-                from: String(callerName || ''),
+                callerName: String(callerName || ''),
+                fromUser: String(callerName || ''),
                 to: String(targetUsername || ''),
                 isVideo: String(Boolean(isVideo)),
                 title: `Incoming ${callTypeLabel}`,
