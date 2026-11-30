@@ -8,7 +8,8 @@ const jwt = require('jsonwebtoken');
 const cors = require('cors');
 const multer = require('multer');
 const path = require('path');
-const admin = require('firebase-admin');
+const { initializeApp, cert, getApps } = require('firebase-admin/app');
+const { getMessaging } = require('firebase-admin/messaging');
 
 // Cloudinary এবং Multer Storage Cloudinary প্যাকেজ
 const cloudinary = require('cloudinary').v2;
@@ -26,7 +27,7 @@ app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 app.use('/uploads', express.static(path.join(__dirname, 'uploads'))); // ব্যাকআপের জন্য রাখা হলো
 
-// Firebase Admin SDK কনফিগারেশন (Base64 ডিকোডিং সহ)
+// Firebase Admin SDK কনফিগারেশন (Base64 ডিকোডিং + Modular Imports)
 let fcmMessaging = null;
 try {
     const projectId = (process.env.FIREBASE_PROJECT_ID || '').trim();
@@ -38,16 +39,17 @@ try {
             ? rawPrivateKey.replace(/\\n/g, '\n').trim()
             : Buffer.from(rawPrivateKey, 'base64').toString('utf8').trim();
 
-        if (!admin.apps || admin.apps.length === 0) {
-            admin.initializeApp({
-                credential: admin.credential.cert({
+        const appInstance = getApps().length === 0
+            ? initializeApp({
+                credential: cert({
                     projectId,
                     clientEmail,
                     privateKey: formattedPrivateKey
                 })
-            });
-        }
-        fcmMessaging = admin.messaging();
+            })
+            : getApps()[0];
+
+        fcmMessaging = getMessaging(appInstance);
         console.log('Firebase Admin SDK Initialized Successfully!');
     } else {
         console.log('Firebase Admin env variables missing or empty.');
@@ -56,7 +58,6 @@ try {
     console.error('Firebase Admin Initialization Error:', err.message);
     console.error(err.stack);
 }
-
 // Cloudinary কনফিগারেশন (.env ফাইল থেকে ভ্যালুগুলো রিড করবে)
 cloudinary.config({
     cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
