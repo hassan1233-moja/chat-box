@@ -442,6 +442,8 @@
 
         <script src="/socket.io/socket.io.js"></script>
         <script>
+        const SERVER_BASE_URL = 'https://chat-box-xaxz.onrender.com';
+
         const authContainer = document.getElementById('auth-container');
         const chatLayout = document.getElementById('chat-layout');
         const authForm = document.getElementById('auth-form');
@@ -474,7 +476,114 @@
         let callTimerInterval = null;
         let callSeconds = 0;
         let activeRingAudio = null;
-        let isWaitingForUsername = false; // নতুন ইউজার শনাক্ত করার ফ্ল্যাগ
+        let isWaitingForUsername = false;
+        let latestFcmToken = localStorage.getItem('fcmToken') || '';
+        let pushListenersRegistered = false;
+
+        function getApiUrl(endpointPath) {
+            if (window.location.protocol === 'file:' || window.location.hostname === 'localhost' && window.location.port !== '5000') {
+                return `${SERVER_BASE_URL}${endpointPath}`;
+            }
+            return endpointPath;
+        }
+
+        function getPushPlugin() {
+            return window.Capacitor &&
+                window.Capacitor.Plugins &&
+                window.Capacitor.Plugins.PushNotifications
+                ? window.Capacitor.Plugins.PushNotifications
+                : null;
+        }
+
+        async function registerFcmTokenOnServer(token, usernameOverride) {
+            const targetUsername = usernameOverride || currentUsername || localStorage.getItem('username');
+            const targetPhone = localStorage.getItem('phone') || '';
+            if (!token) return;
+
+            latestFcmToken = token;
+            localStorage.setItem('fcmToken', token);
+
+            if (!targetUsername && !targetPhone) return;
+
+            try {
+                await fetch(getApiUrl('/api/user/fcm-token'), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        username: targetUsername,
+                        phone: targetPhone,
+                        fcmToken: token
+                    })
+                });
+            } catch (err) {
+                console.log('FCM token REST sync error:', err.message);
+            }
+
+            if (socket && socket.connected && targetUsername) {
+                socket.emit('save_fcm_token', { username: targetUsername, fcmToken: token });
+            }
+        }
+
+        async function initCapacitorPushNotifications() {
+            const PushNotifications = getPushPlugin();
+            if (!PushNotifications) return;
+
+            try {
+                if (!pushListenersRegistered) {
+                    pushListenersRegistered = true;
+
+                    await PushNotifications.addListener('registration', async (tokenObj) => {
+                        if (tokenObj && tokenObj.value) {
+                            await registerFcmTokenOnServer(tokenObj.value);
+                        }
+                    });
+
+                    await PushNotifications.addListener('registrationError', (err) => {
+                        console.error('Push registrationError:', err);
+                    });
+
+                    await PushNotifications.addListener('pushNotificationReceived', (notification) => {
+                        const data = (notification && notification.data) || {};
+                        if (data.type === 'incoming_call' && data.from) {
+                            playSound('ring');
+                        }
+                    });
+
+                    await PushNotifications.addListener('pushNotificationActionPerformed', (event) => {
+                        const data = (event && event.notification && event.notification.data) || {};
+                        if (data.type === 'incoming_call' && data.from) {
+                            activeChatUser = data.from;
+                            if (socket && socket.connected) {
+                                socket.emit('join_user', currentUsername || localStorage.getItem('username'));
+                            }
+                        }
+                    });
+                }
+
+                if (typeof PushNotifications.createChannel === 'function') {
+                    await PushNotifications.createChannel({
+                        id: 'chatex_calls',
+                        name: 'Incoming Calls',
+                        description: 'High priority incoming call notifications',
+                        importance: 5,
+                        visibility: 1,
+                        vibration: true
+                    });
+                }
+
+                const permStatus = await PushNotifications.checkPermissions();
+                if (permStatus.receive === 'prompt') {
+                    const reqStatus = await PushNotifications.requestPermissions();
+                    if (reqStatus.receive === 'granted') {
+                        await PushNotifications.register();
+                    }
+                } else if (permStatus.receive === 'granted') {
+                    await PushNotifications.register();
+                }
+            } catch (err) {
+                console.log('Push init error:', err.message);
+            }
+        }
 
         function playSound(type) {
             stopSound();
@@ -505,7 +614,6 @@
             }
         }
 
-        // কুইক লগইন বা রেজিস্ট্রেশন সাবমিট হ্যান্ডলার
         authForm.addEventListener('submit', async (e) => {
             e.preventDefault();
             errorMsg.textContent = '';
@@ -518,7 +626,7 @@
             }
 
             try {
-                const response = await fetch('/api/auth/quick-login', {
+                const response = await fetch(getApiUrl('/api/auth/quick-login'), {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ phone: phoneVal, username: isWaitingForUsername ? usernameVal : undefined })
@@ -527,14 +635,12 @@
                 if (!response.ok) throw new Error(data.message || 'Something went wrong!');
 
                 if (data.needsUsername) {
-                    // নম্বর ডাটাবেজে না থাকলে নাম চাওয়ার বক্স দেখাবে
                     isWaitingForUsername = true;
                     phoneInput.style.display = 'none';
                     usernameInput.classList.remove('hidden');
                     formTitle.textContent = 'Enter Your Name 📝';
                     authBtn.textContent = 'Start Chatting';
                 } else {
-                    // সফলভাবে লগইন বা অ্যাকাউন্ট তৈরি সম্পন্ন হলে চ্যাট রুমে প্রবেশ
                     localStorage.setItem('token', data.token);
                     localStorage.setItem('username', data.user.username);
                     localStorage.setItem('phone', data.user.phone);
@@ -564,8 +670,18 @@
                 profileAvatarLg.textContent = username.charAt(0).toUpperCase();
             }
 
-            if (!socket) socket = io();
+            if (!socket) {
+                socket = window.location.protocol === 'file:'
+                    ? io(SERVER_BASE_URL)
+                    : io();
+            }
+
             initSocketChat(username);
+            initCapacitorPushNotifications();
+
+            if (latestFcmToken) {
+                registerFcmTokenOnServer(latestFcmToken, username);
+            }
         }
 
         openProfileBtn.onclick = () => { profileModal.style.display = 'flex'; };
@@ -587,7 +703,7 @@
             if (updatePicInput.files[0]) {
                 const formData = new FormData();
                 formData.append('file', updatePicInput.files[0]);
-                const res = await fetch('/api/upload', { method: 'POST', body: formData });
+                const res = await fetch(getApiUrl('/api/upload'), { method: 'POST', body: formData });
                 const data = await res.json();
                 if (data.fileUrl) {
                     picUrl = data.fileUrl;
@@ -596,7 +712,7 @@
             }
 
             try {
-                const response = await fetch('/api/user/update', {
+                const response = await fetch(getApiUrl('/api/user/update'), {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -615,7 +731,7 @@
                 profileMsg.textContent = 'Profile updated successfully! 🎉';
                 sidebarMyName.textContent = newName;
                 userDisplay.textContent = newName;
-                if(picUrl) {
+                if (picUrl) {
                     sidebarMyAvatar.innerHTML = `<img src="${picUrl}" style="width:100%; height:100%; border-radius:50%; object-fit:cover;" />`;
                     profileAvatarLg.innerHTML = `<img src="${picUrl}" style="width:100%; height:100%; border-radius:50%; object-fit:cover; cursor:pointer;" onclick="zoomImage('${picUrl}')" />`;
                 }
@@ -717,14 +833,21 @@
             const activeChatTitle = document.getElementById('active-chat-title');
             const backBtn = document.getElementById('back-to-list-btn');
 
-            socket.on('connect', () => {
+            function syncOnConnect() {
                 socket.emit('join_user', username);
-                socket.emit('load_old_messages');
-            });
+                if (latestFcmToken) {
+                    socket.emit('save_fcm_token', { username, fcmToken: latestFcmToken });
+                }
+                if (activeChatUser) {
+                    socket.emit('load_old_messages', { user1: username, user2: activeChatUser });
+                }
+            }
+
+            socket.off('connect');
+            socket.on('connect', syncOnConnect);
 
             if (socket.connected) {
-                socket.emit('join_user', username);
-                socket.emit('load_old_messages');
+                syncOnConnect();
             }
 
             addFriendBtn.onclick = () => {
@@ -735,6 +858,7 @@
                 }
             };
 
+            socket.off('friend_add_response');
             socket.on('friend_add_response', (res) => {
                 friendMsg.textContent = res.message;
                 friendMsg.style.color = res.success ? '#2ecc71' : '#e74c3c';
@@ -752,8 +876,12 @@
             }
 
             socket.off('update_friend_list');
-            socket.off('load_old_messages');
+            socket.off('old_messages_loaded');
             socket.off('chat message');
+            socket.off('incoming_call');
+            socket.off('call_answered');
+            socket.off('ice_candidate');
+            socket.off('end_call');
 
             socket.on('update_friend_list', (friends) => {
                 userList.innerHTML = '';
@@ -820,7 +948,6 @@
                 });
             });
 
-            socket.off('old_messages_loaded');
             socket.on('old_messages_loaded', (messages) => {
                 chatBox.innerHTML = '';
                 messages.forEach(msg => {
@@ -829,7 +956,7 @@
                 chatBox.scrollTop = chatBox.scrollHeight;
             });
 
-            form.addEventListener('submit', async (e) => {
+            form.onsubmit = async (e) => {
                 e.preventDefault();
                 if (!activeChatUser) return;
 
@@ -839,7 +966,7 @@
                     for (let file of selectedFiles) {
                         const formData = new FormData();
                         formData.append('file', file);
-                        const res = await fetch('/api/upload', { method: 'POST', body: formData });
+                        const res = await fetch(getApiUrl('/api/upload'), { method: 'POST', body: formData });
                         const data = await res.json();
 
                         socket.emit('chat message', {
@@ -862,7 +989,7 @@
                     });
                 }
                 input.value = '';
-            });
+            };
 
             let mediaRecorder;
             let audioChunks = [];
@@ -903,7 +1030,7 @@
                                 const audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
                                 const formData = new FormData();
                                 formData.append('file', audioBlob, 'voice-note.webm');
-                                const res = await fetch('/api/upload', { method: 'POST', body: formData });
+                                const res = await fetch(getApiUrl('/api/upload'), { method: 'POST', body: formData });
                                 const data = await res.json();
 
                                 socket.emit('chat message', {
