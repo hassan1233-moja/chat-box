@@ -26,17 +26,19 @@ app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 app.use('/uploads', express.static(path.join(__dirname, 'uploads'))); // ব্যাকআপের জন্য রাখা হলো
 
-// Firebase Admin SDK কনফিগারেশন (Render Environment Variables থেকে)
+// Firebase Admin SDK কনফিগারেশন (Base64 ডিকোডিং সহ)
 let fcmMessaging = null;
 try {
     const projectId = (process.env.FIREBASE_PROJECT_ID || '').trim();
     const clientEmail = (process.env.FIREBASE_CLIENT_EMAIL || '').trim();
     const rawPrivateKey = (process.env.FIREBASE_PRIVATE_KEY || '').trim();
-    const formattedPrivateKey = rawPrivateKey.includes('\\n')
-        ? rawPrivateKey.replace(/\\n/g, '\n').trim()
-        : rawPrivateKey;
 
-    if (projectId && clientEmail && formattedPrivateKey) {
+    if (projectId && clientEmail && rawPrivateKey) {
+        // যদি Base64 ফরম্যাটে থাকে তবে ডিকোড করবে, নাহলে সাধারণ স্ট্রিং হিসেবে নেবে
+        const formattedPrivateKey = rawPrivateKey.startsWith('-----BEGIN')
+            ? rawPrivateKey.replace(/\\n/g, '\n')
+            : Buffer.from(rawPrivateKey, 'base64').toString('utf8');
+
         if (!admin.apps.length) {
             admin.initializeApp({
                 credential: admin.credential.cert({
@@ -49,7 +51,7 @@ try {
         fcmMessaging = admin.messaging();
         console.log('Firebase Admin SDK Initialized Successfully!');
     } else {
-        console.log('Firebase Admin env variables missing or empty. Push notifications disabled.');
+        console.log('Firebase Admin env variables missing or empty.');
     }
 } catch (err) {
     console.error('Firebase Admin Initialization Error:', err.message);
