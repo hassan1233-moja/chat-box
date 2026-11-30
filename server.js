@@ -236,6 +236,42 @@ async function sendIncomingCallPush({ targetUsername, callerName, isVideo }) {
     }
 }
 
+// কল কেটে গেলে রিসিভারের পপআপ ও রিং বন্ধ করার জন্য FCM data পুশ পাঠানোর হেল্পার
+async function sendCallCancelledPush({ targetUsername, callerName }) {
+    if (!fcmMessaging || !targetUsername) return;
+
+    try {
+        const targetUser = await User.findOne({ username: targetUsername });
+        if (!targetUser || !targetUser.fcmToken) return;
+
+        const message = {
+            token: targetUser.fcmToken,
+            data: {
+                type: 'call_cancelled',
+                callerName: String(callerName || ''),
+                fromUser: String(callerName || ''),
+                to: String(targetUsername || ''),
+                timestamp: String(Date.now())
+            },
+            android: {
+                priority: 'high',
+                ttl: 30000
+            }
+        };
+
+        const response = await fcmMessaging.send(message);
+        console.log(`FCM call_cancelled push sent to ${targetUsername}:`, response);
+    } catch (err) {
+        console.error(`FCM call_cancelled error for ${targetUsername}:`, err.message);
+        if (
+            err.code === 'messaging/registration-token-not-registered' ||
+            err.code === 'messaging/invalid-registration-token'
+        ) {
+            await User.updateOne({ username: targetUsername }, { $set: { fcmToken: '' } });
+        }
+    }
+}
+
 // Socket.io রিয়েল-টাইম চ্যাট ও কলিং লজিক
 const activeUsers = new Map();
 const pendingCalls = new Map(); // অফলাইন ইউজারের ইনকামিং কল offer ও ICE candidates জমা রাখার জন্য
@@ -425,28 +461,48 @@ io.on('connection', (socket) => {
         }
     });
 
-    socket.on('end_call', (data) => {
+    socket.on('end_call', async (data) => {
         const senderName = activeUsers.get(socket.id);
-        if (data && data.to) {
-            clearPendingCall(data.to);
+        const targetName = data && data.to ? data.to : null;
+
+        if (targetName) {
+            clearPendingCall(targetName);
         }
         if (senderName) {
             clearPendingCall(senderName);
         }
 
-        const targetSocketId = Array.from(activeUsers.entries()).find(([id, name]) => name === data.to)?.[0];
+        const targetSocketId = targetName
+            ? Array.from(activeUsers.entries()).find(([id, name]) => name === targetName)?.[0]
+            : null;
+
         if (targetSocketId) {
             io.to(targetSocketId).emit('end_call');
+        } else if (targetName) {
+            // রিসিভার সকেটে না থাকলেও ব্যাকগ্রাউন্ড/বন্ধ অবস্থায় রিং ও পপআপ বন্ধ করতে FCM পুশ পাঠানো হবে
+            await sendCallCancelledPush({
+                targetUsername: targetName,
+                callerName: senderName || ''
+            });
         }
     });
 
-    socket.on('disconnect', () => {
+    socket.on('disconnect', async () => {
         const disconnectedUser = activeUsers.get(socket.id);
         if (disconnectedUser) {
-            // কলার ডিসকানেক্ট হয়ে গেলে তার পেন্ডিং কল মুছে ফেলা
+            // কলার ডিসকানেক্ট হয়ে গেলে তার পেন্ডিং কল মুছে রিসিভারকে কল বাতিলের সিগন্যাল পাঠানো
             for (const [targetUser, callInfo] of pendingCalls.entries()) {
                 if (callInfo.from === disconnectedUser) {
                     clearPendingCall(targetUser);
+                    const targetSocketId = Array.from(activeUsers.entries()).find(([id, name]) => name === targetUser)?.[0];
+                    if (targetSocketId) {
+                        io.to(targetSocketId).emit('end_call');
+                    } else {
+                        await sendCallCancelledPush({
+                            targetUsername: targetUser,
+                            callerName: disconnectedUser
+                        });
+                    }
                 }
             }
         }

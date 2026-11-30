@@ -1,5 +1,6 @@
 package com.chatex.app;
 
+import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
@@ -22,12 +23,28 @@ public class IncomingCallActivity extends AppCompatActivity {
     public static final String EXTRA_CALLER_NAME = "extra_caller_name";
     public static final String EXTRA_IS_VIDEO = "extra_is_video";
 
+    private static IncomingCallActivity activeInstance;
+
     private Ringtone ringtone;
     private Vibrator vibrator;
+
+    public static void dismissActiveCall() {
+        IncomingCallActivity instance = activeInstance;
+        if (instance != null) {
+            instance.runOnUiThread(() -> {
+                instance.stopRingtoneAndVibration();
+                instance.cancelCallNotification();
+                if (!instance.isFinishing() && !instance.isDestroyed()) {
+                    instance.finish();
+                }
+            });
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        activeInstance = this;
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true);
@@ -35,9 +52,8 @@ public class IncomingCallActivity extends AppCompatActivity {
         }
         getWindow().addFlags(
                 WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON |
-                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED |
-                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
-        );
+                        WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED |
+                        WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
 
         String callerName = getIntent().getStringExtra(EXTRA_CALLER_NAME);
         if (callerName == null || callerName.isEmpty()) {
@@ -93,6 +109,7 @@ public class IncomingCallActivity extends AppCompatActivity {
             @Override
             public void onClick(View v) {
                 stopRingtoneAndVibration();
+                cancelCallNotification();
                 finish();
             }
         });
@@ -101,8 +118,10 @@ public class IncomingCallActivity extends AppCompatActivity {
             @Override
             public void onClick(View v) {
                 stopRingtoneAndVibration();
+                cancelCallNotification();
                 Intent intent = new Intent(IncomingCallActivity.this, MainActivity.class);
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        | Intent.FLAG_ACTIVITY_CLEAR_TOP);
                 intent.putExtra("accepted_call_from", callerName);
                 intent.putExtra("accepted_call_is_video", isVideo);
                 startActivity(intent);
@@ -119,6 +138,16 @@ public class IncomingCallActivity extends AppCompatActivity {
         root.addView(btnRow);
 
         setContentView(root);
+    }
+
+    private void cancelCallNotification() {
+        try {
+            NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager != null) {
+                manager.cancel(ChatexMessagingService.CALL_NOTIFICATION_ID);
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     private void startRingtoneAndVibration() {
@@ -140,7 +169,7 @@ public class IncomingCallActivity extends AppCompatActivity {
         try {
             vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
             if (vibrator != null && vibrator.hasVibrator()) {
-                long[] pattern = {0, 800, 600};
+                long[] pattern = { 0, 800, 600 };
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     vibrator.vibrate(android.os.VibrationEffect.createWaveform(pattern, 0));
                 } else {
@@ -169,6 +198,9 @@ public class IncomingCallActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         stopRingtoneAndVibration();
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
         super.onDestroy();
     }
 }

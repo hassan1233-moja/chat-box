@@ -14,6 +14,7 @@ import java.util.Map;
 public class ChatexMessagingService extends FirebaseMessagingService {
 
     private static final String CHANNEL_ID = "chatex_incoming_call_channel";
+    public static final int CALL_NOTIFICATION_ID = 2026;
 
     @Override
     public void onMessageReceived(@NonNull RemoteMessage remoteMessage) {
@@ -36,6 +37,12 @@ public class ChatexMessagingService extends FirebaseMessagingService {
             boolean isVideo = "true".equalsIgnoreCase(data.get("isVideo"));
 
             showIncomingCallScreen(from, isVideo);
+        } else if ("call_cancelled".equals(type) || "end_call".equals(type)) {
+            IncomingCallActivity.dismissActiveCall();
+            NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (manager != null) {
+                manager.cancel(CALL_NOTIFICATION_ID);
+            }
         }
     }
 
@@ -69,7 +76,7 @@ public class ChatexMessagingService extends FirebaseMessagingService {
 
         NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (manager != null) {
-            manager.notify(2026, builder.build());
+            manager.notify(CALL_NOTIFICATION_ID, builder.build());
         }
     }
 
