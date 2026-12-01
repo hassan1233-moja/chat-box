@@ -236,7 +236,7 @@ async function sendIncomingCallPush({ targetUsername, callerName, isVideo }) {
     }
 }
 
-// কল কেটে গেলে রিসিভারের পপআপ ও রিং বন্ধ করার জন্য FCM data পুশ পাঠানোর হেল্পার
+// কল কেটে গেলে বা Decline করলে অপর প্রান্তের পপআপ ও রিং বন্ধ করার জন্য FCM data পুশ পাঠানোর হেল্পার
 async function sendCallCancelledPush({ targetUsername, callerName }) {
     if (!fcmMessaging || !targetUsername) return;
 
@@ -285,6 +285,38 @@ function clearPendingCall(targetUsername) {
     }
     pendingCalls.delete(targetUsername);
 }
+
+// রিসিভার নেটিভ পপআপ থেকে Decline চাপলে কলারকে কল বন্ধ করার সিগন্যাল পাঠানোর রাউট
+app.post('/api/call/decline', async (req, res) => {
+    try {
+        const { callerName, receiverName } = req.body || {};
+        if (!callerName) {
+            return res.status(400).json({ success: false, message: 'callerName প্রয়োজন!' });
+        }
+
+        if (receiverName) {
+            clearPendingCall(receiverName);
+        }
+        clearPendingCall(callerName);
+
+        const callerSocketId = Array.from(activeUsers.entries())
+            .find(([id, name]) => name === callerName)?.[0];
+
+        if (callerSocketId) {
+            io.to(callerSocketId).emit('end_call');
+        } else {
+            await sendCallCancelledPush({
+                targetUsername: callerName,
+                callerName: receiverName || ''
+            });
+        }
+
+        res.json({ success: true });
+    } catch (err) {
+        console.error('Decline call error:', err.message);
+        res.status(500).json({ success: false, message: err.message });
+    }
+});
 
 io.on('connection', (socket) => {
     socket.on('join_user', async (username) => {

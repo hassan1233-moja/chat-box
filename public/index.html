@@ -713,16 +713,18 @@
 
                     await PushNotifications.addListener('pushNotificationReceived', (notification) => {
                         const data = (notification && notification.data) || {};
-                        if (data.type === 'incoming_call' && data.from) {
-                            activeChatUser = data.from;
+                        const caller = data.callerName || data.fromUser || data.from || '';
+                        if (data.type === 'incoming_call' && caller) {
+                            activeChatUser = caller;
                         }
                     });
 
                     await PushNotifications.addListener('pushNotificationActionPerformed', (event) => {
                         const data = (event && event.notification && event.notification.data) || {};
+                        const caller = data.callerName || data.fromUser || data.from || '';
                         if (data.type === 'incoming_call') {
                             window.onNativeCallAccepted({
-                                from: data.from || '',
+                                from: caller,
                                 isVideo: data.isVideo === 'true'
                             });
                         }

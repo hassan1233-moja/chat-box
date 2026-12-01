@@ -17,21 +17,30 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import org.json.JSONObject;
 
 public class IncomingCallActivity extends AppCompatActivity {
 
     public static final String EXTRA_CALLER_NAME = "extra_caller_name";
     public static final String EXTRA_IS_VIDEO = "extra_is_video";
+    private static final String DECLINE_ENDPOINT = "https://chat-box-xaxz.onrender.com/api/call/decline";
 
     private static IncomingCallActivity activeInstance;
 
     private Ringtone ringtone;
     private Vibrator vibrator;
+    private String currentCallerName = "Unknown Caller";
+    private boolean callAcceptedOrHandled = false;
 
     public static void dismissActiveCall() {
         IncomingCallActivity instance = activeInstance;
         if (instance != null) {
             instance.runOnUiThread(() -> {
+                instance.callAcceptedOrHandled = true;
                 instance.stopRingtoneAndVibration();
                 instance.cancelCallNotification();
                 if (!instance.isFinishing() && !instance.isDestroyed()) {
@@ -59,6 +68,7 @@ public class IncomingCallActivity extends AppCompatActivity {
         if (callerName == null || callerName.isEmpty()) {
             callerName = "Unknown Caller";
         }
+        currentCallerName = callerName;
         boolean isVideo = getIntent().getBooleanExtra(EXTRA_IS_VIDEO, false);
 
         startRingtoneAndVibration();
@@ -108,8 +118,10 @@ public class IncomingCallActivity extends AppCompatActivity {
         declineBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                callAcceptedOrHandled = true;
                 stopRingtoneAndVibration();
                 cancelCallNotification();
+                notifyCallerDeclined(callerName);
                 finish();
             }
         });
@@ -117,6 +129,7 @@ public class IncomingCallActivity extends AppCompatActivity {
         acceptBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                callAcceptedOrHandled = true;
                 stopRingtoneAndVibration();
                 cancelCallNotification();
                 Intent intent = new Intent(IncomingCallActivity.this, MainActivity.class);
@@ -138,6 +151,37 @@ public class IncomingCallActivity extends AppCompatActivity {
         root.addView(btnRow);
 
         setContentView(root);
+    }
+
+    private void notifyCallerDeclined(final String callerName) {
+        if (callerName == null || callerName.isEmpty() || "Unknown Caller".equals(callerName)) {
+            return;
+        }
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(DECLINE_ENDPOINT);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setRequestProperty("Content-Type", "application/json");
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(8000);
+                conn.setDoOutput(true);
+
+                JSONObject payload = new JSONObject();
+                payload.put("callerName", callerName);
+
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
+                }
+                conn.getResponseCode();
+            } catch (Exception ignored) {
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+            }
+        }).start();
     }
 
     private void cancelCallNotification() {
@@ -197,6 +241,9 @@ public class IncomingCallActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        if (!callAcceptedOrHandled && isFinishing()) {
+            notifyCallerDeclined(currentCallerName);
+        }
         stopRingtoneAndVibration();
         if (activeInstance == this) {
             activeInstance = null;
