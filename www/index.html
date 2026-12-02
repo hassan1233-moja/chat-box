@@ -174,9 +174,16 @@
             text-overflow: ellipsis;
             line-height: 1.15;
         }
-        .avatar-circle {
+
+        .avatar-wrapper {
+            position: relative;
             width: 44px;
             height: 44px;
+            flex-shrink: 0;
+        }
+        .avatar-circle {
+            width: 100%;
+            height: 100%;
             border-radius: 50%;
             background: #2b3b4c;
             color: #fff;
@@ -185,7 +192,6 @@
             justify-content: center;
             font-size: 17px;
             overflow: hidden;
-            flex-shrink: 0;
             position: relative;
         }
         .avatar-circle img {
@@ -193,14 +199,26 @@
             height: 100%;
             object-fit: cover;
         }
-        .online-dot {
-            width: 10px;
-            height: 10px;
+
+        /* Active dot half-inside / half-outside top-right of profile avatar */
+        .profile-active-badge {
+            position: absolute;
+            right: -3px;
+            top: 0px;
+            width: 13px;
+            height: 13px;
             border-radius: 50%;
-            background: #5b6978;
-            flex-shrink: 0;
+            background: #10b981;
+            border: 2.5px solid #23303e;
+            box-shadow: 0 0 6px rgba(16, 185, 129, 0.75);
+            z-index: 3;
         }
-        .online-dot.is-online { background: #10b981; }
+        .top-bar .profile-active-badge {
+            border-color: #1b2733;
+        }
+        .list-item.active .profile-active-badge {
+            border-color: #1e4d46;
+        }
 
         .search-wrap {
             padding: 6px 14px 10px 14px;
@@ -249,6 +267,13 @@
         }
         .suggestion-item:last-child { border-bottom: none; }
         .suggestion-item:hover { background: #2c3d4f; }
+        .mini-online-dot {
+            width: 9px;
+            height: 9px;
+            border-radius: 50%;
+            background: #10b981;
+            flex-shrink: 0;
+        }
 
         #friend-feedback-toast {
             margin: 0 14px 8px 14px;
@@ -295,13 +320,15 @@
             flex-direction: column;
             align-items: flex-end;
             justify-content: space-between;
-            gap: 8px;
+            min-height: 36px;
+            gap: 6px;
             flex-shrink: 0;
         }
         .list-item-right-top {
             display: flex;
             align-items: center;
-            gap: 6px;
+            justify-content: flex-end;
+            min-height: 20px;
         }
         .list-item-time {
             font-size: 11px;
@@ -313,7 +340,7 @@
             padding: 0 6px;
             border-radius: 10px;
             background: #10b981;
-            color: #fff;
+            color: #ffffff;
             font-size: 11px;
             font-weight: 700;
             display: inline-flex;
@@ -436,7 +463,7 @@
         }
         .peer-status {
             font-size: 11px;
-            color: #94a3b8;
+            color: #10b981;
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
@@ -859,17 +886,17 @@
                 <div class="top-bar">
                     <div class="user-chip" id="my-profile-trigger"
                         title="Profile">
-                        <div class="avatar-circle" id="my-avatar-box"><i
-                                class="fa-solid fa-user"></i></div>
+                        <div class="avatar-wrapper">
+                            <div class="avatar-circle" id="my-avatar-box"><i
+                                    class="fa-solid fa-user"></i></div>
+                            <span class="profile-active-badge"
+                                id="my-active-badge" title="Online"></span>
+                        </div>
                         <span id="my-name-label"
                             class="my-display-script"></span>
                     </div>
-                    <div style="display:flex; align-items:center; gap:8px;">
-                        <span class="online-dot is-online"
-                            id="online-friend-count-dot" title="Online"></span>
-                        <span id="online-count-num"
-                            style="font-size:13px; font-weight:700; color:#10b981;">0</span>
-                    </div>
+                    <div id="online-count-num"
+                        style="font-size:13px; font-weight:700; color:#10b981;">0</div>
                 </div>
 
                 <div class="search-wrap">
@@ -927,10 +954,14 @@
                                 id="back-to-list-btn" title="Back"
                                 aria-label="Back"><i
                                     class="fa-solid fa-arrow-left"></i></button>
-                            <div class="avatar-circle"
-                                id="peer-avatar-box" title="Photo"
-                                style="cursor:pointer;"><i
-                                    class="fa-solid fa-user"></i></div>
+                            <div class="avatar-wrapper" style="cursor:pointer;"
+                                id="peer-avatar-wrap" title="Photo">
+                                <div class="avatar-circle"
+                                    id="peer-avatar-box"><i
+                                        class="fa-solid fa-user"></i></div>
+                                <span class="profile-active-badge hidden"
+                                    id="peer-active-badge"></span>
+                            </div>
                             <div class="peer-info-trigger"
                                 id="open-peer-profile-btn" title="Info">
                                 <div class="peer-text-stack">
@@ -1527,6 +1558,7 @@
             document.getElementById('chat-layout').classList.remove('hidden');
             document.getElementById('my-name-label').textContent = username;
             renderAvatarInto(document.getElementById('my-avatar-box'), username, pic);
+            document.getElementById('my-active-badge').classList.remove('hidden');
             setBottomNavActive('nav-chats-btn');
 
             if (window.innerWidth <= 768) {
@@ -1688,7 +1720,8 @@
                 const label = getFriendDisplayName(f);
                 const div = document.createElement('div');
                 div.className = 'suggestion-item';
-                div.innerHTML = `<span>${escapeHtml(label)}</span><span class="online-dot ${f.isOnline ? 'is-online' : ''}"></span>`;
+                const dotHtml = f.isOnline ? `<span class="mini-online-dot"></span>` : '';
+                div.innerHTML = `<span>${escapeHtml(label)}</span>${dotHtml}`;
                 div.onclick = () => {
                     suggestionsBox.classList.add('hidden');
                     openDirectChat(f);
@@ -1706,6 +1739,30 @@
             renderFriendsList('');
         };
 
+        function syncPeerHeaderPresence(friend) {
+            if (!friend) return;
+            const displayName = getFriendDisplayName(friend);
+            const peerBadge = document.getElementById('peer-active-badge');
+            const peerStatus = document.getElementById('peer-status-text');
+            document.getElementById('peer-name-text').textContent = displayName;
+
+            if (friend.isOnline) {
+                peerBadge.classList.remove('hidden');
+                peerStatus.textContent = '●';
+            } else {
+                peerBadge.classList.add('hidden');
+                peerStatus.textContent = '';
+            }
+
+            const peerAv = document.getElementById('peer-avatar-box');
+            renderAvatarInto(peerAv, displayName, friend.profilePic);
+            document.getElementById('peer-avatar-wrap').onclick = (e) => {
+                e.stopPropagation();
+                const latest = friendsList.find(x => x.username === friend.username) || friend;
+                zoomAvatarIfPresent(latest.profilePic);
+            };
+        }
+
         function renderFriendsList(filterStr = '') {
             const container = document.getElementById('contacts-list');
             container.innerHTML = '';
@@ -1722,14 +1779,26 @@
                 const displayName = getFriendDisplayName(friend);
                 const row = document.createElement('div');
                 row.className = 'list-item' + (activeChatTarget === friend.username ? ' active' : '');
-                const unread = unreadCounts['user:' + friend.username] || 0;
+
+                const unread = (activeChatTarget === friend.username)
+                    ? 0
+                    : (unreadCounts['user:' + friend.username] || 0);
                 const badgeHtml = unread > 0 ? `<span class="unread-badge">${unread}</span>` : '';
                 const subText = friend.lastPreview || friend.phone || '';
                 const timeText = friend.lastTime ? formatTimeHHMM(friend.lastTime) : '';
 
+                const avWrap = document.createElement('div');
+                avWrap.className = 'avatar-wrapper';
                 const av = document.createElement('div');
                 av.className = 'avatar-circle';
                 renderAvatarInto(av, displayName, friend.profilePic);
+                avWrap.appendChild(av);
+
+                if (friend.isOnline) {
+                    const activeDot = document.createElement('span');
+                    activeDot.className = 'profile-active-badge';
+                    avWrap.appendChild(activeDot);
+                }
 
                 row.innerHTML = `
                     <div class="list-item-left">
@@ -1740,14 +1809,11 @@
                         </div>
                     </div>
                     <div class="list-item-right">
-                        <div class="list-item-right-top">
-                            ${badgeHtml}
-                            <span class="online-dot ${friend.isOnline ? 'is-online' : ''}"></span>
-                        </div>
+                        <div class="list-item-right-top">${badgeHtml}</div>
                         ${timeText ? `<span class="list-item-time">${escapeHtml(timeText)}</span>` : ''}
                     </div>
                 `;
-                row.querySelector('.av-slot').replaceWith(av);
+                row.querySelector('.av-slot').replaceWith(avWrap);
                 row.onclick = () => openDirectChat(friend);
                 container.appendChild(row);
             });
@@ -1763,7 +1829,6 @@
 
         function openDirectChat(friend) {
             activeChatTarget = friend.username;
-            const displayName = getFriendDisplayName(friend);
             unreadCounts['user:' + friend.username] = 0;
             renderFriendsList(searchInput.value.trim().toLowerCase());
 
@@ -1771,15 +1836,7 @@
             document.getElementById('news-view').classList.add('hidden');
             document.getElementById('active-chat-view').classList.remove('hidden');
 
-            document.getElementById('peer-name-text').textContent = displayName;
-            document.getElementById('peer-status-text').textContent = friend.isOnline ? '●' : '○';
-            const peerAv = document.getElementById('peer-avatar-box');
-            renderAvatarInto(peerAv, displayName, friend.profilePic);
-            peerAv.onclick = (e) => {
-                e.stopPropagation();
-                const latest = friendsList.find(x => x.username === friend.username) || friend;
-                zoomAvatarIfPresent(latest.profilePic);
-            };
+            syncPeerHeaderPresence(friend);
 
             if (window.innerWidth <= 768) {
                 document.getElementById('sidebar').classList.add('mobile-hidden');
@@ -2438,17 +2495,7 @@
                 renderFriendsList(searchInput.value.trim().toLowerCase());
                 if (activeChatTarget) {
                     const f = friendsList.find(x => x.username === activeChatTarget);
-                    if (f) {
-                        const displayName = getFriendDisplayName(f);
-                        document.getElementById('peer-name-text').textContent = displayName;
-                        document.getElementById('peer-status-text').textContent = f.isOnline ? '●' : '○';
-                        const peerAv = document.getElementById('peer-avatar-box');
-                        renderAvatarInto(peerAv, displayName, f.profilePic);
-                        peerAv.onclick = (e) => {
-                            e.stopPropagation();
-                            zoomAvatarIfPresent(f.profilePic);
-                        };
-                    }
+                    if (f) syncPeerHeaderPresence(f);
                 }
             });
 
@@ -2457,6 +2504,8 @@
                 currentMessages = Array.isArray(msgs) ? msgs : [];
                 renderAllMessages();
                 if (activeChatTarget) {
+                    unreadCounts['user:' + activeChatTarget] = 0;
+                    renderFriendsList(searchInput.value.trim().toLowerCase());
                     requestMarkMessagesRead(activeChatTarget);
                 }
             });
@@ -2485,7 +2534,9 @@
                      (msg.sender === activeChatTarget && msg.receiver === currentUsername));
 
                 if (matchesOpenChat) {
+                    unreadCounts['user:' + activeChatTarget] = 0;
                     appendMessageToUI(msg);
+                    renderFriendsList(searchInput.value.trim().toLowerCase());
                     if (msg.sender === activeChatTarget && !msg.isCallLog) {
                         requestMarkMessagesRead(activeChatTarget);
                     }
