@@ -193,13 +193,13 @@ app.post('/api/upload', upload.single('file'), (req, res) => {
 
 // ইনকামিং কলের জন্য হাই-প্রায়োরিটি data-only FCM পুশ পাঠানোর হেল্পার ফাংশন
 async function sendIncomingCallPush({ targetUsername, callerName, isVideo }) {
-    if (!fcmMessaging) return;
+    if (!fcmMessaging) return false;
 
     try {
         const targetUser = await User.findOne({ username: targetUsername });
         if (!targetUser || !targetUser.fcmToken) {
             console.log(`No FCM token found for ${targetUsername}`);
-            return;
+            return false;
         }
 
         const callTypeLabel = isVideo ? 'Video Call' : 'Voice Call';
@@ -224,6 +224,7 @@ async function sendIncomingCallPush({ targetUsername, callerName, isVideo }) {
 
         const response = await fcmMessaging.send(message);
         console.log(`FCM data-only call push sent to ${targetUsername}:`, response);
+        return true;
     } catch (err) {
         console.error(`FCM push error for ${targetUsername}:`, err.message);
         if (
@@ -232,6 +233,7 @@ async function sendIncomingCallPush({ targetUsername, callerName, isVideo }) {
         ) {
             await User.updateOne({ username: targetUsername }, { $set: { fcmToken: '' } });
         }
+        return false;
     }
 }
 
@@ -294,6 +296,14 @@ function findSocketsByUsername(targetUsername) {
     return ids;
 }
 
+function emitRingingToCaller(callerName, targetName) {
+    if (!callerName) return;
+    const callerSockets = findSocketsByUsername(callerName);
+    callerSockets.forEach(sid => {
+        io.to(sid).emit('call_ringing', { to: targetName || '' });
+    });
+}
+
 // রিসিভার নেটিভ পপআপ থেকে Decline চাপলে কলারকে কল বন্ধ করার সিগন্যাল পাঠানোর রাউট
 app.post('/api/call/decline', async (req, res) => {
     try {
@@ -330,6 +340,14 @@ io.on('connection', (socket) => {
         if (!username) return;
         activeUsers.set(socket.id, username);
         updateAllFriendsList();
+
+        // কেউ অনলাইনে আসলে তার নামে পেন্ডিং কল থাকলে কলারকে Ringing জানানো হবে
+        if (pendingCalls.has(username)) {
+            const pCall = pendingCalls.get(username);
+            if (pCall && pCall.from) {
+                emitRingingToCaller(pCall.from, username);
+            }
+        }
     });
 
     socket.on('save_fcm_token', async ({ username, fcmToken }) => {
@@ -530,6 +548,8 @@ io.on('connection', (socket) => {
                     isVideo: data.isVideo
                 });
             });
+            // অপর প্রান্তে কল ঢুকে গেছে -> Ringing
+            socket.emit('call_ringing', { to: data.to });
         } else if (data.to && callerName) {
             clearPendingCall(data.to);
             const timer = setTimeout(() => {
@@ -546,11 +566,17 @@ io.on('connection', (socket) => {
                 timer
             });
 
-            await sendIncomingCallPush({
+            const pushSent = await sendIncomingCallPush({
                 targetUsername: data.to,
                 callerName,
                 isVideo: data.isVideo
             });
+
+            if (pushSent) {
+                socket.emit('call_ringing', { to: data.to });
+            } else {
+                socket.emit('call_calling', { to: data.to });
+            }
         }
     });
 
@@ -560,6 +586,7 @@ io.on('connection', (socket) => {
 
         const pending = pendingCalls.get(currentUser);
         if (pending && (!from || pending.from === from)) {
+            emitRingingToCaller(pending.from, currentUser);
             socket.emit('pending_call_data', {
                 from: pending.from,
                 offer: pending.offer,

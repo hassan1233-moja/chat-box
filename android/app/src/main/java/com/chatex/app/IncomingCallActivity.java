@@ -4,11 +4,13 @@ import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
+import android.media.AudioAttributes;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.os.Vibrator;
 import android.view.Gravity;
 import android.view.View;
@@ -33,6 +35,7 @@ public class IncomingCallActivity extends AppCompatActivity {
 
     private Ringtone ringtone;
     private Vibrator vibrator;
+    private PowerManager.WakeLock wakeLock;
     private String currentCallerName = "Unknown Caller";
     private boolean callAcceptedOrHandled = false;
 
@@ -42,6 +45,7 @@ public class IncomingCallActivity extends AppCompatActivity {
             instance.runOnUiThread(() -> {
                 instance.callAcceptedOrHandled = true;
                 instance.stopRingtoneAndVibration();
+                instance.releaseWakeLock();
                 instance.cancelCallNotification();
                 if (!instance.isFinishing() && !instance.isDestroyed()) {
                     instance.finish();
@@ -62,7 +66,10 @@ public class IncomingCallActivity extends AppCompatActivity {
         getWindow().addFlags(
                 WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON |
                         WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED |
-                        WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
+                        WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON |
+                        WindowManager.LayoutParams.FLAG_ALLOW_LOCK_WINDOW);
+
+        acquireWakeLock();
 
         String callerName = getIntent().getStringExtra(EXTRA_CALLER_NAME);
         if (callerName == null || callerName.isEmpty()) {
@@ -73,6 +80,29 @@ public class IncomingCallActivity extends AppCompatActivity {
 
         startRingtoneAndVibration();
         buildCallUI(callerName, isVideo);
+    }
+
+    private void acquireWakeLock() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null && wakeLock == null) {
+                wakeLock = pm.newWakeLock(
+                        PowerManager.FULL_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                        "Chatex:IncomingCallWakeLock");
+                wakeLock.acquire(50000L);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void releaseWakeLock() {
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) {
+                wakeLock.release();
+            }
+        } catch (Exception ignored) {
+        }
+        wakeLock = null;
     }
 
     private void buildCallUI(final String callerName, final boolean isVideo) {
@@ -120,6 +150,7 @@ public class IncomingCallActivity extends AppCompatActivity {
             public void onClick(View v) {
                 callAcceptedOrHandled = true;
                 stopRingtoneAndVibration();
+                releaseWakeLock();
                 cancelCallNotification();
                 notifyCallerDeclined(callerName);
                 finish();
@@ -131,6 +162,7 @@ public class IncomingCallActivity extends AppCompatActivity {
             public void onClick(View v) {
                 callAcceptedOrHandled = true;
                 stopRingtoneAndVibration();
+                releaseWakeLock();
                 cancelCallNotification();
                 Intent intent = new Intent(IncomingCallActivity.this, MainActivity.class);
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -198,10 +230,20 @@ public class IncomingCallActivity extends AppCompatActivity {
         try {
             Uri ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
             if (ringUri == null) {
+                ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+            }
+            if (ringUri == null) {
                 ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
             }
             ringtone = RingtoneManager.getRingtone(getApplicationContext(), ringUri);
             if (ringtone != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    AudioAttributes attrs = new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build();
+                    ringtone.setAudioAttributes(attrs);
+                }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     ringtone.setLooping(true);
                 }
@@ -245,6 +287,7 @@ public class IncomingCallActivity extends AppCompatActivity {
             notifyCallerDeclined(currentCallerName);
         }
         stopRingtoneAndVibration();
+        releaseWakeLock();
         if (activeInstance == this) {
             activeInstance = null;
         }

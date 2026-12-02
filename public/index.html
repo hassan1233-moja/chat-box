@@ -1241,6 +1241,8 @@
         let activeCallType = 'audio';
         let pendingNativeCall = null;
         let soundPlayer = null;
+        let dialLoopTimer = null;
+        let dialAudioCtx = null;
         let latestFcmToken = localStorage.getItem('fcmToken') || '';
         let pushInitDone = false;
 
@@ -1461,13 +1463,64 @@
             }, 3000);
         }
 
+        // কলারের জন্য হালকা "cring cring" ডায়াল টোন (যাতে নিজের ফোনে ইনকামিং রিংটোন মনে না হয়)
+        function playSoftCringBurst() {
+            try {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (!AudioCtx) return;
+                if (!dialAudioCtx || dialAudioCtx.state === 'closed') {
+                    dialAudioCtx = new AudioCtx();
+                }
+                if (dialAudioCtx.state === 'suspended') {
+                    dialAudioCtx.resume().catch(() => {});
+                }
+
+                const now = dialAudioCtx.currentTime;
+                const pulses = [
+                    { offset: 0.0, f1: 784, f2: 1046 },
+                    { offset: 0.22, f1: 880, f2: 1174 }
+                ];
+
+                pulses.forEach(p => {
+                    const osc = dialAudioCtx.createOscillator();
+                    const gain = dialAudioCtx.createGain();
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(p.f1, now + p.offset);
+                    osc.frequency.exponentialRampToValueAtTime(p.f2, now + p.offset + 0.11);
+
+                    gain.gain.setValueAtTime(0.0001, now + p.offset);
+                    gain.gain.linearRampToValueAtTime(0.035, now + p.offset + 0.02);
+                    gain.gain.exponentialRampToValueAtTime(0.0001, now + p.offset + 0.14);
+
+                    osc.connect(gain);
+                    gain.connect(dialAudioCtx.destination);
+
+                    osc.start(now + p.offset);
+                    osc.stop(now + p.offset + 0.15);
+                });
+            } catch (_) {}
+        }
+
+        function startSoftCringLoop() {
+            stopTone();
+            setAudioRoute('earpiece');
+            playSoftCringBurst();
+            dialLoopTimer = setInterval(() => {
+                playSoftCringBurst();
+            }, 1700);
+        }
+
         function playTone(kind) {
             stopTone();
+            if (kind === 'dial') {
+                startSoftCringLoop();
+                return;
+            }
             const url = kind === 'ring' ? RING_AUDIO_URL : MSG_AUDIO_URL;
             soundPlayer = new Audio(url);
             if (kind === 'ring') {
                 soundPlayer.loop = true;
-                setAudioRoute('earpiece');
+                setAudioRoute('speaker');
             } else {
                 soundPlayer.loop = false;
                 soundPlayer.onended = () => { soundPlayer = null; };
@@ -1476,6 +1529,10 @@
         }
 
         function stopTone() {
+            if (dialLoopTimer) {
+                clearInterval(dialLoopTimer);
+                dialLoopTimer = null;
+            }
             if (soundPlayer) {
                 soundPlayer.pause();
                 soundPlayer.currentTime = 0;
@@ -2320,9 +2377,9 @@
             callAv.onclick = () => zoomAvatarIfPresent(friend ? friend.profilePic : '');
 
             document.getElementById('call-peer-name').textContent = displayName;
-            document.getElementById('call-state-label').textContent = '•••';
+            document.getElementById('call-state-label').textContent = 'Calling';
             document.getElementById('call-overlay').classList.remove('hidden');
-            playTone('ring');
+            playTone('dial');
 
             try {
                 await buildPeer(videoFlag, activeChatTarget);
@@ -2450,7 +2507,7 @@
             stopTone();
             document.getElementById('call-overlay').classList.remove('hidden');
             document.getElementById('call-peer-name').textContent = displayName || '';
-            document.getElementById('call-state-label').textContent = '•••';
+            document.getElementById('call-state-label').textContent = 'Ringing';
             pendingNativeCall = { from, isVideo };
             if (socket && socket.connected) {
                 socket.emit('get_pending_call', { username: currentUsername, from });
@@ -2546,6 +2603,20 @@
                 }
             });
 
+            socket.off('call_calling');
+            socket.on('call_calling', () => {
+                if (isOutgoingCall && !callWasConnected) {
+                    document.getElementById('call-state-label').textContent = 'Calling';
+                }
+            });
+
+            socket.off('call_ringing');
+            socket.on('call_ringing', () => {
+                if (isOutgoingCall && !callWasConnected) {
+                    document.getElementById('call-state-label').textContent = 'Ringing';
+                }
+            });
+
             socket.off('incoming_call');
             socket.on('incoming_call', async ({ from, offer, isVideo }) => {
                 if (peerConnection && activeChatTarget === from && offer.type === 'offer') {
@@ -2571,7 +2642,7 @@
                 callAv.onclick = () => zoomAvatarIfPresent(friend ? friend.profilePic : '');
 
                 document.getElementById('call-peer-name').textContent = displayName;
-                document.getElementById('call-state-label').textContent = '•••';
+                document.getElementById('call-state-label').textContent = 'Ringing';
                 document.getElementById('call-overlay').classList.remove('hidden');
                 const acceptBtn = document.getElementById('accept-inapp-call-btn');
                 acceptBtn.classList.remove('hidden');

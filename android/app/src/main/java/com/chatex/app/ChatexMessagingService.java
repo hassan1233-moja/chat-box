@@ -1,9 +1,13 @@
 package com.chatex.app;
 
+import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Intent;
+import android.media.AudioAttributes;
+import android.media.RingtoneManager;
+import android.net.Uri;
 import android.os.Build;
 import androidx.annotation.NonNull;
 import androidx.core.app.NotificationCompat;
@@ -13,7 +17,7 @@ import java.util.Map;
 
 public class ChatexMessagingService extends FirebaseMessagingService {
 
-    private static final String CHANNEL_ID = "chatex_incoming_call_channel";
+    private static final String CHANNEL_ID = "chatex_incoming_call_channel_v2";
     public static final int CALL_NOTIFICATION_ID = 2026;
 
     @Override
@@ -47,17 +51,12 @@ public class ChatexMessagingService extends FirebaseMessagingService {
     }
 
     private void showIncomingCallScreen(String callerName, boolean isVideo) {
+        createNotificationChannel();
+
         Intent callIntent = new Intent(this, IncomingCallActivity.class);
         callIntent.putExtra(IncomingCallActivity.EXTRA_CALLER_NAME, callerName);
         callIntent.putExtra(IncomingCallActivity.EXTRA_IS_VIDEO, isVideo);
         callIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-
-        try {
-            startActivity(callIntent);
-        } catch (Exception ignored) {
-        }
-
-        createNotificationChannel();
 
         PendingIntent fullScreenPendingIntent = PendingIntent.getActivity(
                 this,
@@ -65,12 +64,19 @@ public class ChatexMessagingService extends FirebaseMessagingService {
                 callIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
+        Uri ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
+        if (ringUri == null) {
+            ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+        }
+
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.sym_call_incoming)
                 .setContentTitle(isVideo ? "Incoming Video Call" : "Incoming Voice Call")
                 .setContentText(callerName + " is calling you...")
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setSound(ringUri)
                 .setAutoCancel(true)
                 .setFullScreenIntent(fullScreenPendingIntent, true);
 
@@ -78,16 +84,29 @@ public class ChatexMessagingService extends FirebaseMessagingService {
         if (manager != null) {
             manager.notify(CALL_NOTIFICATION_ID, builder.build());
         }
+
+        try {
+            startActivity(callIntent);
+        } catch (Exception ignored) {
+        }
     }
 
     private void createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Uri ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
+            AudioAttributes audioAttributes = new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build();
+
             NotificationChannel channel = new NotificationChannel(
                     CHANNEL_ID,
                     "Incoming Calls",
                     NotificationManager.IMPORTANCE_HIGH);
             channel.setDescription("Full screen incoming call alerts");
-            channel.setLockscreenVisibility(android.app.Notification.VISIBILITY_PUBLIC);
+            channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+            channel.setSound(ringUri, audioAttributes);
+            channel.enableVibration(true);
 
             NotificationManager manager = getSystemService(NotificationManager.class);
             if (manager != null) {
