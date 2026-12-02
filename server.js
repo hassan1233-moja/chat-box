@@ -11,7 +11,7 @@ const path = require('path');
 const { initializeApp, cert, getApps } = require('firebase-admin/app');
 const { getMessaging } = require('firebase-admin/messaging');
 
-// Cloudinary এবং Multer Storage Cloudinary প্যাকেজ
+// Cloudinary এবং Multer Storage প্যাকেজ
 const cloudinary = require('cloudinary').v2;
 const { CloudinaryStorage } = require('multer-storage-cloudinary');
 
@@ -29,9 +29,9 @@ const io = new Server(server, {
 app.use(cors());
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
-app.use('/uploads', express.static(path.join(__dirname, 'uploads'))); // ব্যাকআপের জন্য রাখা হলো
+app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 
-// Firebase Admin SDK কনফিগারেশন (Base64 ডিকোডিং + Modular Imports)
+// Firebase Admin SDK কনফিগারেশন
 let fcmMessaging = null;
 try {
     const projectId = (process.env.FIREBASE_PROJECT_ID || '').trim();
@@ -72,7 +72,7 @@ try {
     console.error(err.stack);
 }
 
-// Cloudinary কনফিগারেশন (.env ফাইল থেকে ভ্যালুগুলো রিড করবে)
+// Cloudinary কনফিগারেশন
 cloudinary.config({
     cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
     api_key: process.env.CLOUDINARY_API_KEY,
@@ -341,7 +341,7 @@ io.on('connection', (socket) => {
         }
     });
 
-    socket.on('search_and_add_friend', async ({ currentUsername, searchPhone }) => {
+    socket.on('search_and_add_friend', async ({ currentUsername, searchPhone, customName }) => {
         try {
             const currentUser = await User.findOne({ username: currentUsername });
             const friendToAdd = await User.findOne({ phone: searchPhone });
@@ -361,20 +361,39 @@ io.on('connection', (socket) => {
                 return;
             }
 
-            if (currentUser.friends.includes(friendToAdd._id)) {
-                socket.emit('friend_add_response', { success: false, message: 'তিনি ইতিমধ্যে আপনার ফ্রেন্ড লিস্টে আছেন!' });
-                return;
+            const alreadyFriend = currentUser.friends.some(
+                id => id.toString() === friendToAdd._id.toString()
+            );
+
+            if (!alreadyFriend) {
+                currentUser.friends.push(friendToAdd._id);
+                await currentUser.save();
             }
 
-            currentUser.friends.push(friendToAdd._id);
-            await currentUser.save();
+            const reverseFriend = friendToAdd.friends.some(
+                id => id.toString() === currentUser._id.toString()
+            );
 
-            if (!friendToAdd.friends.includes(currentUser._id)) {
+            if (!reverseFriend) {
                 friendToAdd.friends.push(currentUser._id);
                 await friendToAdd.save();
             }
 
-            socket.emit('friend_add_response', { success: true, message: `${friendToAdd.username} সফলভাবে ফ্রেন্ড হিসেবে যুক্ত হয়েছেন!` });
+            const finalDisplayName = (customName && customName.trim())
+                ? customName.trim()
+                : friendToAdd.username;
+
+            socket.emit('friend_add_response', {
+                success: true,
+                message: `${finalDisplayName} (${friendToAdd.username}) অ্যাড হয়েছে!`,
+                friend: {
+                    username: friendToAdd.username,
+                    displayName: finalDisplayName,
+                    phone: friendToAdd.phone,
+                    profilePic: friendToAdd.profilePic || ''
+                }
+            });
+
             updateAllFriendsList();
         } catch (err) {
             socket.emit('friend_add_response', { success: false, message: 'ত্রুটি ঘটেছে!' });
@@ -455,6 +474,8 @@ io.on('connection', (socket) => {
             if (!senderSockets.includes(socket.id)) {
                 socket.emit('chat message', payload);
             }
+
+            updateAllFriendsList();
         } catch (err) {
             console.log('Message save error:', err);
         }
@@ -489,6 +510,8 @@ io.on('connection', (socket) => {
             if (!senderSockets.includes(socket.id)) {
                 socket.emit('chat message', payload);
             }
+
+            updateAllFriendsList();
         } catch (err) {
             console.error('call_log_record error:', err.message);
         }
