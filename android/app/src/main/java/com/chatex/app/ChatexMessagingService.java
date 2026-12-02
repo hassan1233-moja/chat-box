@@ -17,7 +17,7 @@ import java.util.Map;
 
 public class ChatexMessagingService extends FirebaseMessagingService {
 
-    private static final String CHANNEL_ID = "chatex_incoming_call_channel_v2";
+    private static final String CHANNEL_ID = "chatex_incoming_call_channel_v3";
     public static final int CALL_NOTIFICATION_ID = 2026;
 
     @Override

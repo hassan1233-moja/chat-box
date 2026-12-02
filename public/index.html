@@ -1242,6 +1242,7 @@
         let pendingNativeCall = null;
         let soundPlayer = null;
         let dialLoopTimer = null;
+        let dialPulseTimers = [];
         let dialAudioCtx = null;
         let latestFcmToken = localStorage.getItem('fcmToken') || '';
         let pushInitDone = false;
@@ -1397,10 +1398,26 @@
         }
 
         function setAudioRoute(routeMode) {
+            if (window.ChatexNativeAudio && typeof window.ChatexNativeAudio.setRoute === 'function') {
+                try {
+                    window.ChatexNativeAudio.setRoute(routeMode);
+                } catch (_) {}
+            }
+
             const plugins = getNativeBridge();
             if (plugins && plugins.AudioRoute && typeof plugins.AudioRoute.setRoute === 'function') {
                 plugins.AudioRoute.setRoute({ route: routeMode }).catch(() => {});
             }
+
+            if (typeof HTMLMediaElement !== 'undefined' && typeof HTMLMediaElement.prototype.setSinkId === 'function') {
+                const sinkId = routeMode === 'speaker' ? '' : 'communications';
+                document.querySelectorAll('audio, video').forEach(el => {
+                    if (typeof el.setSinkId === 'function') {
+                        el.setSinkId(sinkId).catch(() => {});
+                    }
+                });
+            }
+
             if (routeMode === 'speaker') {
                 isSpeakerOn = true;
                 document.getElementById('toggle-speaker-btn').classList.add('active');
@@ -1463,57 +1480,67 @@
             }, 3000);
         }
 
-        // কলারের জন্য হালকা "cring cring" ডায়াল টোন (যাতে নিজের ফোনে ইনকামিং রিংটোন মনে না হয়)
-        function playSoftCringBurst() {
+        // Messenger / WhatsApp-এর মতো সফট ডুয়েল-টোন আউটগোয়িং টোন (কানের উপরের স্পিকারে)
+        function playMessengerOutgoingChime() {
             try {
                 const AudioCtx = window.AudioContext || window.webkitAudioContext;
                 if (!AudioCtx) return;
                 if (!dialAudioCtx || dialAudioCtx.state === 'closed') {
-                    dialAudioCtx = new AudioCtx();
+                    dialAudioCtx = new AudioCtx({ latencyHint: 'interactive' });
                 }
                 if (dialAudioCtx.state === 'suspended') {
                     dialAudioCtx.resume().catch(() => {});
                 }
 
                 const now = dialAudioCtx.currentTime;
-                const pulses = [
-                    { offset: 0.0, f1: 784, f2: 1046 },
-                    { offset: 0.22, f1: 880, f2: 1174 }
-                ];
-
-                pulses.forEach(p => {
-                    const osc = dialAudioCtx.createOscillator();
+                const playBurst = (startOffset, durationSec) => {
+                    const osc1 = dialAudioCtx.createOscillator();
+                    const osc2 = dialAudioCtx.createOscillator();
                     const gain = dialAudioCtx.createGain();
-                    osc.type = 'sine';
-                    osc.frequency.setValueAtTime(p.f1, now + p.offset);
-                    osc.frequency.exponentialRampToValueAtTime(p.f2, now + p.offset + 0.11);
+                    const filter = dialAudioCtx.createBiquadFilter();
 
-                    gain.gain.setValueAtTime(0.0001, now + p.offset);
-                    gain.gain.linearRampToValueAtTime(0.035, now + p.offset + 0.02);
-                    gain.gain.exponentialRampToValueAtTime(0.0001, now + p.offset + 0.14);
+                    osc1.type = 'sine';
+                    osc2.type = 'sine';
+                    osc1.frequency.setValueAtTime(425, now + startOffset);
+                    osc2.frequency.setValueAtTime(465, now + startOffset);
 
-                    osc.connect(gain);
+                    filter.type = 'lowpass';
+                    filter.frequency.setValueAtTime(1100, now + startOffset);
+
+                    gain.gain.setValueAtTime(0.0001, now + startOffset);
+                    gain.gain.linearRampToValueAtTime(0.024, now + startOffset + 0.04);
+                    gain.gain.setValueAtTime(0.024, now + startOffset + durationSec - 0.05);
+                    gain.gain.exponentialRampToValueAtTime(0.0001, now + startOffset + durationSec);
+
+                    osc1.connect(filter);
+                    osc2.connect(filter);
+                    filter.connect(gain);
                     gain.connect(dialAudioCtx.destination);
 
-                    osc.start(now + p.offset);
-                    osc.stop(now + p.offset + 0.15);
-                });
+                    osc1.start(now + startOffset);
+                    osc2.start(now + startOffset);
+                    osc1.stop(now + startOffset + durationSec + 0.02);
+                    osc2.stop(now + startOffset + durationSec + 0.02);
+                };
+
+                playBurst(0.0, 0.36);
+                playBurst(0.48, 0.36);
             } catch (_) {}
         }
 
-        function startSoftCringLoop() {
+        function startOutgoingCallTone(isVideoCall) {
             stopTone();
-            setAudioRoute('earpiece');
-            playSoftCringBurst();
+            setAudioRoute(isVideoCall ? 'speaker' : 'earpiece');
+            playMessengerOutgoingChime();
             dialLoopTimer = setInterval(() => {
-                playSoftCringBurst();
-            }, 1700);
+                playMessengerOutgoingChime();
+            }, 2200);
         }
 
-        function playTone(kind) {
+        function playTone(kind, isVideoCall = false) {
             stopTone();
             if (kind === 'dial') {
-                startSoftCringLoop();
+                startOutgoingCallTone(isVideoCall);
                 return;
             }
             const url = kind === 'ring' ? RING_AUDIO_URL : MSG_AUDIO_URL;
@@ -1533,6 +1560,8 @@
                 clearInterval(dialLoopTimer);
                 dialLoopTimer = null;
             }
+            dialPulseTimers.forEach(t => clearTimeout(t));
+            dialPulseTimers = [];
             if (soundPlayer) {
                 soundPlayer.pause();
                 soundPlayer.currentTime = 0;
@@ -2343,6 +2372,7 @@
                     remoteVid.srcObject = ev.streams[0];
                     remoteVid.classList.remove('hidden');
                     audioAv.classList.add('hidden');
+                    setAudioRoute(isVideoEnabled ? 'speaker' : 'earpiece');
                 }
             };
             peerConnection.onicecandidate = ev => {
@@ -2379,10 +2409,13 @@
             document.getElementById('call-peer-name').textContent = displayName;
             document.getElementById('call-state-label').textContent = 'Calling';
             document.getElementById('call-overlay').classList.remove('hidden');
-            playTone('dial');
+            playTone('dial', videoFlag);
 
             try {
                 await buildPeer(videoFlag, activeChatTarget);
+                if (isOutgoingCall && !callWasConnected) {
+                    playTone('dial', videoFlag);
+                }
                 const offer = await peerConnection.createOffer();
                 await peerConnection.setLocalDescription(offer);
                 socket.emit('call_offer', { to: activeChatTarget, offer, isVideo: videoFlag });
@@ -2458,6 +2491,8 @@
                 document.getElementById('switch-camera-btn').classList.add('hidden');
                 document.getElementById('toggle-video-mode-btn').classList.remove('active');
                 isVideoEnabled = false;
+                activeCallType = 'audio';
+                setAudioRoute('earpiece');
                 socket.emit('upgrade_to_video', { to: activeChatTarget, enabled: false });
             }
         };
@@ -2505,9 +2540,10 @@
             const friend = friendsList.find(f => f.username === from);
             const displayName = getFriendDisplayName(friend) || from;
             stopTone();
+            setAudioRoute(isVideo ? 'speaker' : 'earpiece');
             document.getElementById('call-overlay').classList.remove('hidden');
             document.getElementById('call-peer-name').textContent = displayName || '';
-            document.getElementById('call-state-label').textContent = 'Ringing';
+            document.getElementById('call-state-label').textContent = '●';
             pendingNativeCall = { from, isVideo };
             if (socket && socket.connected) {
                 socket.emit('get_pending_call', { username: currentUsername, from });
@@ -2672,6 +2708,7 @@
                 await flushDirectIce();
                 document.getElementById('call-state-label').textContent = '●';
                 stopTone();
+                setAudioRoute(isVideoEnabled ? 'speaker' : 'earpiece');
                 startCallTimer();
             });
 
@@ -2691,6 +2728,8 @@
                     document.getElementById('remote-video').classList.remove('hidden');
                     document.getElementById('call-audio-avatar').classList.add('hidden');
                     setAudioRoute('speaker');
+                } else {
+                    setAudioRoute('earpiece');
                 }
             });
 

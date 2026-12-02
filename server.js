@@ -341,7 +341,6 @@ io.on('connection', (socket) => {
         activeUsers.set(socket.id, username);
         updateAllFriendsList();
 
-        // কেউ অনলাইনে আসলে তার নামে পেন্ডিং কল থাকলে কলারকে Ringing জানানো হবে
         if (pendingCalls.has(username)) {
             const pCall = pendingCalls.get(username);
             if (pCall && pCall.from) {
@@ -548,7 +547,6 @@ io.on('connection', (socket) => {
                     isVideo: data.isVideo
                 });
             });
-            // অপর প্রান্তে কল ঢুকে গেছে -> Ringing
             socket.emit('call_ringing', { to: data.to });
         } else if (data.to && callerName) {
             clearPendingCall(data.to);

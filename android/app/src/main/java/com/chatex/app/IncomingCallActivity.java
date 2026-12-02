@@ -5,6 +5,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.media.AudioAttributes;
+import android.media.AudioManager;
+import android.media.MediaPlayer;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
 import android.net.Uri;
@@ -29,11 +31,12 @@ public class IncomingCallActivity extends AppCompatActivity {
 
     public static final String EXTRA_CALLER_NAME = "extra_caller_name";
     public static final String EXTRA_IS_VIDEO = "extra_is_video";
-    private static final String DECLINE_ENDPOINT = "https://chat-box-xaxz.onrender.com/api/call/decline";
+    private static final String DECLINE_ENDPOINT = "[https://chat-box-xaxz.onrender.com/api/call/decline](https://chat-box-xaxz.onrender.com/api/call/decline)";
 
     private static IncomingCallActivity activeInstance;
 
-    private Ringtone ringtone;
+    private MediaPlayer ringMediaPlayer;
+    private Ringtone fallbackRingtone;
     private Vibrator vibrator;
     private PowerManager.WakeLock wakeLock;
     private String currentCallerName = "Unknown Caller";
@@ -163,6 +166,7 @@ public class IncomingCallActivity extends AppCompatActivity {
                 stopRingtoneAndVibration();
                 releaseWakeLock();
                 cancelCallNotification();
+                configureAudioAfterAccept(isVideo);
                 Intent intent = new Intent(IncomingCallActivity.this, MainActivity.class);
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP
                         | Intent.FLAG_ACTIVITY_CLEAR_TOP);
@@ -182,6 +186,17 @@ public class IncomingCallActivity extends AppCompatActivity {
         root.addView(btnRow);
 
         setContentView(root);
+    }
+
+    private void configureAudioAfterAccept(boolean isVideo) {
+        try {
+            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                am.setSpeakerphoneOn(isVideo);
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     private void notifyCallerDeclined(final String callerName) {
@@ -227,28 +242,57 @@ public class IncomingCallActivity extends AppCompatActivity {
 
     private void startRingtoneAndVibration() {
         try {
-            Uri ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
-            if (ringUri == null) {
-                ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
-            }
-            if (ringUri == null) {
-                ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
-            }
-            ringtone = RingtoneManager.getRingtone(getApplicationContext(), ringUri);
-            if (ringtone != null) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                    AudioAttributes attrs = new AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                            .build();
-                    ringtone.setAudioAttributes(attrs);
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    ringtone.setLooping(true);
-                }
-                ringtone.play();
+            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                am.setMode(AudioManager.MODE_RINGTONE);
+                am.setSpeakerphoneOn(true);
             }
         } catch (Exception ignored) {
+        }
+
+        Uri ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
+        if (ringUri == null) {
+            ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+        }
+        if (ringUri == null) {
+            ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+        }
+
+        try {
+            if (ringUri != null) {
+                ringMediaPlayer = new MediaPlayer();
+                ringMediaPlayer.setDataSource(getApplicationContext(), ringUri);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    ringMediaPlayer.setAudioAttributes(
+                            new AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                    .build());
+                } else {
+                    ringMediaPlayer.setAudioStreamType(AudioManager.STREAM_RING);
+                }
+                ringMediaPlayer.setLooping(true);
+                ringMediaPlayer.prepare();
+                ringMediaPlayer.start();
+            }
+        } catch (Exception e) {
+            try {
+                fallbackRingtone = RingtoneManager.getRingtone(getApplicationContext(), ringUri);
+                if (fallbackRingtone != null) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        fallbackRingtone.setAudioAttributes(
+                                new AudioAttributes.Builder()
+                                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                        .build());
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        fallbackRingtone.setLooping(true);
+                    }
+                    fallbackRingtone.play();
+                }
+            } catch (Exception ignored) {
+            }
         }
 
         try {
@@ -267,8 +311,20 @@ public class IncomingCallActivity extends AppCompatActivity {
 
     private void stopRingtoneAndVibration() {
         try {
-            if (ringtone != null && ringtone.isPlaying()) {
-                ringtone.stop();
+            if (ringMediaPlayer != null) {
+                if (ringMediaPlayer.isPlaying()) {
+                    ringMediaPlayer.stop();
+                }
+                ringMediaPlayer.reset();
+                ringMediaPlayer.release();
+                ringMediaPlayer = null;
+            }
+        } catch (Exception ignored) {
+            ringMediaPlayer = null;
+        }
+        try {
+            if (fallbackRingtone != null && fallbackRingtone.isPlaying()) {
+                fallbackRingtone.stop();
             }
         } catch (Exception ignored) {
         }

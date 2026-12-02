@@ -3,9 +3,11 @@ package com.chatex.app;
 import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
+import android.media.AudioManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import com.getcapacitor.BridgeActivity;
 import org.json.JSONObject;
@@ -21,6 +23,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        attachNativeAudioBridge();
         handleIncomingCallIntent(getIntent());
     }
 
@@ -28,7 +31,38 @@ public class MainActivity extends BridgeActivity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        attachNativeAudioBridge();
         handleIncomingCallIntent(intent);
+    }
+
+    private void attachNativeAudioBridge() {
+        mainHandler.post(() -> {
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                WebView webView = getBridge().getWebView();
+                webView.addJavascriptInterface(new NativeAudioBridge(), "ChatexNativeAudio");
+            }
+        });
+    }
+
+    private class NativeAudioBridge {
+        @JavascriptInterface
+        public void setRoute(String route) {
+            runOnUiThread(() -> {
+                try {
+                    AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                    if (am == null)
+                        return;
+                    if ("speaker".equalsIgnoreCase(route)) {
+                        am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                        am.setSpeakerphoneOn(true);
+                    } else {
+                        am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                        am.setSpeakerphoneOn(false);
+                    }
+                } catch (Exception ignored) {
+                }
+            });
+        }
     }
 
     private void handleIncomingCallIntent(Intent intent) {
