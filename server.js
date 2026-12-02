@@ -204,7 +204,6 @@ async function sendIncomingCallPush({ targetUsername, callerName, isVideo }) {
 
         const callTypeLabel = isVideo ? 'Video Call' : 'Voice Call';
 
-        // 'from' একটি FCM সংরক্ষিত কি, তাই data পেলোডে callerName ও fromUser ব্যবহার করা হচ্ছে
         const message = {
             token: targetUser.fcmToken,
             data: {
@@ -274,7 +273,7 @@ async function sendCallCancelledPush({ targetUsername, callerName }) {
 
 // Socket.io রিয়েল-টাইম চ্যাট ও কলিং লজিক
 const activeUsers = new Map();
-const pendingCalls = new Map(); // অফলাইন ইউজারের ইনকামিং কল offer ও ICE candidates জমা রাখার জন্য
+const pendingCalls = new Map();
 const PENDING_CALL_TTL_MS = 45000;
 
 function clearPendingCall(targetUsername) {
@@ -284,6 +283,15 @@ function clearPendingCall(targetUsername) {
         clearTimeout(existing.timer);
     }
     pendingCalls.delete(targetUsername);
+}
+
+function findSocketsByUsername(targetUsername) {
+    if (!targetUsername) return [];
+    const ids = [];
+    for (const [id, name] of activeUsers.entries()) {
+        if (name === targetUsername) ids.push(id);
+    }
+    return ids;
 }
 
 // রিসিভার নেটিভ পপআপ থেকে Decline চাপলে কলারকে কল বন্ধ করার সিগন্যাল পাঠানোর রাউট
@@ -299,11 +307,10 @@ app.post('/api/call/decline', async (req, res) => {
         }
         clearPendingCall(callerName);
 
-        const callerSocketId = Array.from(activeUsers.entries())
-            .find(([id, name]) => name === callerName)?.[0];
+        const callerSockets = findSocketsByUsername(callerName);
 
-        if (callerSocketId) {
-            io.to(callerSocketId).emit('end_call');
+        if (callerSockets.length > 0) {
+            callerSockets.forEach(sid => io.to(sid).emit('end_call'));
         } else {
             await sendCallCancelledPush({
                 targetUsername: callerName,
@@ -320,6 +327,7 @@ app.post('/api/call/decline', async (req, res) => {
 
 io.on('connection', (socket) => {
     socket.on('join_user', async (username) => {
+        if (!username) return;
         activeUsers.set(socket.id, username);
         updateAllFriendsList();
     });
@@ -337,6 +345,11 @@ io.on('connection', (socket) => {
         try {
             const currentUser = await User.findOne({ username: currentUsername });
             const friendToAdd = await User.findOne({ phone: searchPhone });
+
+            if (!currentUser) {
+                socket.emit('friend_add_response', { success: false, message: 'আপনার ইউজার তথ্য পাওয়া যায়নি!' });
+                return;
+            }
 
             if (!friendToAdd) {
                 socket.emit('friend_add_response', { success: false, message: 'এই নম্বরে কোনো ইউজার পাওয়া যায়নি!' });
@@ -386,42 +399,115 @@ io.on('connection', (socket) => {
         }
     });
 
+    // মেসেজ রিড মার্ক করার ইভেন্ট
+    socket.on('mark_messages_read', async ({ reader, sender }) => {
+        try {
+            if (!reader || !sender) return;
+
+            const now = new Date();
+            const result = await Message.updateMany(
+                {
+                    sender: sender,
+                    receiver: reader,
+                    isCallLog: { $ne: true },
+                    isRead: { $ne: true }
+                },
+                {
+                    $set: { isRead: true, readAt: now }
+                }
+            );
+
+            if (result.modifiedCount > 0) {
+                const senderSockets = findSocketsByUsername(sender);
+                senderSockets.forEach(sid => {
+                    io.to(sid).emit('messages_read_update', {
+                        reader,
+                        sender,
+                        readAt: now.toISOString()
+                    });
+                });
+            }
+        } catch (err) {
+            console.error('mark_messages_read error:', err.message);
+        }
+    });
+
     socket.on('chat message', async (data) => {
         try {
             const newMessage = new Message({
                 sender: data.sender,
                 receiver: data.receiver,
-                text: data.text,
+                text: data.text || '',
                 fileUrl: data.fileUrl || '',
-                fileType: data.fileType || ''
+                fileType: data.fileType || '',
+                isRead: false,
+                readAt: null,
+                isCallLog: false
             });
             await newMessage.save();
 
-            const receiverSocketId = Array.from(activeUsers.entries()).find(([id, name]) => name === data.receiver)?.[0];
-            const senderSocketId = socket.id;
+            const payload = newMessage.toObject();
+            const receiverSockets = findSocketsByUsername(data.receiver);
+            const senderSockets = findSocketsByUsername(data.sender);
 
-            if (receiverSocketId) {
-                io.to(receiverSocketId).emit('chat message', data);
+            receiverSockets.forEach(sid => io.to(sid).emit('chat message', payload));
+            senderSockets.forEach(sid => io.to(sid).emit('chat message', payload));
+            if (!senderSockets.includes(socket.id)) {
+                socket.emit('chat message', payload);
             }
-            io.to(senderSocketId).emit('chat message', data);
         } catch (err) {
             console.log('Message save error:', err);
+        }
+    });
+
+    // কল প্রুফ মেসেজ হিসেবে ডাটাবেজে সেভ করে চ্যাট লিস্ট/বক্সে পাঠানো
+    socket.on('call_log_record', async (data) => {
+        try {
+            if (!data || !data.sender || !data.receiver) return;
+
+            const callLogMsg = new Message({
+                sender: data.sender,
+                receiver: data.receiver,
+                text: '',
+                fileUrl: '',
+                fileType: '',
+                isRead: false,
+                readAt: null,
+                isCallLog: true,
+                callType: data.callType === 'video' ? 'video' : 'audio',
+                callStatus: data.callStatus === 'completed' ? 'completed' : 'missed',
+                duration: data.duration || ''
+            });
+            await callLogMsg.save();
+
+            const payload = callLogMsg.toObject();
+            const receiverSockets = findSocketsByUsername(data.receiver);
+            const senderSockets = findSocketsByUsername(data.sender);
+
+            receiverSockets.forEach(sid => io.to(sid).emit('chat message', payload));
+            senderSockets.forEach(sid => io.to(sid).emit('chat message', payload));
+            if (!senderSockets.includes(socket.id)) {
+                socket.emit('chat message', payload);
+            }
+        } catch (err) {
+            console.error('call_log_record error:', err.message);
         }
     });
 
     // কলিং সিগন্যালিং ইভেন্টসমূহ
     socket.on('call_offer', async (data) => {
         const callerName = activeUsers.get(socket.id);
-        const targetSocketId = Array.from(activeUsers.entries()).find(([id, name]) => name === data.to)?.[0];
+        const targetSockets = findSocketsByUsername(data.to);
 
-        if (targetSocketId) {
-            io.to(targetSocketId).emit('incoming_call', {
-                from: callerName,
-                offer: data.offer,
-                isVideo: data.isVideo
+        if (targetSockets.length > 0) {
+            targetSockets.forEach(sid => {
+                io.to(sid).emit('incoming_call', {
+                    from: callerName,
+                    offer: data.offer,
+                    isVideo: data.isVideo
+                });
             });
         } else if (data.to && callerName) {
-            // রিসিভার অফলাইন থাকলে offer-টি ৪৫ সেকেন্ডের জন্য সেভ করে রাখা হচ্ছে
             clearPendingCall(data.to);
             const timer = setTimeout(() => {
                 pendingCalls.delete(data.to);
@@ -445,7 +531,6 @@ io.on('connection', (socket) => {
         }
     });
 
-    // রিসিভার নেটিভ পপআপ থেকে Accept চাপলে অ্যাপ খুলে এই ইভেন্টে পেন্ডিং offer চেয়ে নেবে
     socket.on('get_pending_call', ({ username, from }) => {
         const currentUser = username || activeUsers.get(socket.id);
         if (!currentUser) return;
@@ -473,24 +558,34 @@ io.on('connection', (socket) => {
             clearPendingCall(answererName);
         }
 
-        const targetSocketId = Array.from(activeUsers.entries()).find(([id, name]) => name === data.to)?.[0];
-        if (targetSocketId) {
-            io.to(targetSocketId).emit('call_answered', { answer: data.answer });
-        }
+        const targetSockets = findSocketsByUsername(data.to);
+        targetSockets.forEach(sid => {
+            io.to(sid).emit('call_answered', { answer: data.answer });
+        });
     });
 
     socket.on('ice_candidate', (data) => {
         const senderName = activeUsers.get(socket.id);
-        const targetSocketId = Array.from(activeUsers.entries()).find(([id, name]) => name === data.to)?.[0];
+        const targetSockets = findSocketsByUsername(data.to);
 
-        if (targetSocketId) {
-            io.to(targetSocketId).emit('ice_candidate', { candidate: data.candidate });
+        if (targetSockets.length > 0) {
+            targetSockets.forEach(sid => {
+                io.to(sid).emit('ice_candidate', { candidate: data.candidate });
+            });
         } else if (data.to && pendingCalls.has(data.to)) {
             const pending = pendingCalls.get(data.to);
             if (!senderName || pending.from === senderName) {
                 pending.candidates.push(data.candidate);
             }
         }
+    });
+
+    socket.on('upgrade_to_video', (data) => {
+        if (!data || !data.to) return;
+        const targetSockets = findSocketsByUsername(data.to);
+        targetSockets.forEach(sid => {
+            io.to(sid).emit('peer_video_upgraded', { enabled: Boolean(data.enabled) });
+        });
     });
 
     socket.on('end_call', async (data) => {
@@ -504,14 +599,11 @@ io.on('connection', (socket) => {
             clearPendingCall(senderName);
         }
 
-        const targetSocketId = targetName
-            ? Array.from(activeUsers.entries()).find(([id, name]) => name === targetName)?.[0]
-            : null;
+        const targetSockets = targetName ? findSocketsByUsername(targetName) : [];
 
-        if (targetSocketId) {
-            io.to(targetSocketId).emit('end_call');
+        if (targetSockets.length > 0) {
+            targetSockets.forEach(sid => io.to(sid).emit('end_call'));
         } else if (targetName) {
-            // রিসিভার সকেটে না থাকলেও ব্যাকগ্রাউন্ড/বন্ধ অবস্থায় রিং ও পপআপ বন্ধ করতে FCM পুশ পাঠানো হবে
             await sendCallCancelledPush({
                 targetUsername: targetName,
                 callerName: senderName || ''
@@ -522,13 +614,12 @@ io.on('connection', (socket) => {
     socket.on('disconnect', async () => {
         const disconnectedUser = activeUsers.get(socket.id);
         if (disconnectedUser) {
-            // কলার ডিসকানেক্ট হয়ে গেলে তার পেন্ডিং কল মুছে রিসিভারকে কল বাতিলের সিগন্যাল পাঠানো
             for (const [targetUser, callInfo] of pendingCalls.entries()) {
                 if (callInfo.from === disconnectedUser) {
                     clearPendingCall(targetUser);
-                    const targetSocketId = Array.from(activeUsers.entries()).find(([id, name]) => name === targetUser)?.[0];
-                    if (targetSocketId) {
-                        io.to(targetSocketId).emit('end_call');
+                    const targetSockets = findSocketsByUsername(targetUser);
+                    if (targetSockets.length > 0) {
+                        targetSockets.forEach(sid => io.to(sid).emit('end_call'));
                     } else {
                         await sendCallCancelledPush({
                             targetUsername: targetUser,
@@ -545,16 +636,59 @@ io.on('connection', (socket) => {
 });
 
 async function updateAllFriendsList() {
+    const onlineSet = new Set(activeUsers.values());
+
     for (let [socketId, username] of activeUsers.entries()) {
         try {
             const user = await User.findOne({ username }).populate('friends', 'username phone profilePic');
             if (user) {
-                const friendsData = user.friends.map(f => ({
-                    username: f.username,
-                    phone: f.phone,
-                    profilePic: f.profilePic || '',
-                    isOnline: Array.from(activeUsers.values()).includes(f.username)
-                }));
+                const friendsData = await Promise.all(
+                    user.friends.map(async (f) => {
+                        const lastMsg = await Message.findOne({
+                            $or: [
+                                { sender: username, receiver: f.username },
+                                { sender: f.username, receiver: username }
+                            ]
+                        }).sort({ createdAt: -1 });
+
+                        let lastPreview = f.phone || '';
+                        let lastTime = lastMsg ? lastMsg.createdAt : null;
+
+                        if (lastMsg) {
+                            if (lastMsg.isCallLog) {
+                                const typeText = lastMsg.callType === 'video' ? 'Video Call' : 'Voice Call';
+                                const statusText = lastMsg.callStatus === 'missed'
+                                    ? 'Missed'
+                                    : (lastMsg.duration ? `${lastMsg.duration}` : 'Call');
+                                lastPreview = `${typeText} · ${statusText}`;
+                            } else if (lastMsg.text) {
+                                lastPreview = lastMsg.text;
+                            } else if (lastMsg.fileType && lastMsg.fileType.startsWith('image/')) {
+                                lastPreview = 'Photo';
+                            } else if (lastMsg.fileType && lastMsg.fileType.startsWith('video/')) {
+                                lastPreview = 'Video';
+                            } else if (lastMsg.fileType && lastMsg.fileType.startsWith('audio/')) {
+                                lastPreview = 'Voice';
+                            }
+                        }
+
+                        return {
+                            username: f.username,
+                            phone: f.phone,
+                            profilePic: f.profilePic || '',
+                            isOnline: onlineSet.has(f.username),
+                            lastPreview,
+                            lastTime
+                        };
+                    })
+                );
+
+                friendsData.sort((a, b) => {
+                    const tA = a.lastTime ? new Date(a.lastTime).getTime() : 0;
+                    const tB = b.lastTime ? new Date(b.lastTime).getTime() : 0;
+                    return tB - tA;
+                });
+
                 io.to(socketId).emit('update_friend_list', friendsData);
             }
         } catch (err) {
