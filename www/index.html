@@ -43,6 +43,7 @@
             flex-shrink: 0;
             padding: 0;
             margin: 0;
+            transition: background-color 0.22s ease, color 0.22s ease, opacity 0.2s ease;
         }
         .icon-btn:active { opacity: 0.75; }
         .icon-btn.active { background: #10b981; color: #ffffff; }
@@ -320,30 +321,55 @@
             justify-content: center;
         }
 
-        /* Clean Bottom Nav Bar (no bouncy animations) */
+        /* Unique Bottom Nav Bar with Sliding Pill Animation */
         .bottom-icon-bar {
+            position: relative;
             display: flex;
             align-items: center;
             justify-content: space-between;
             padding: 8px 14px;
-            background: #1f2b38;
-            border-top: 1px solid #2a3949;
+            margin: 8px 10px 10px 10px;
+            background: #22303f;
+            border: 1px solid #304357;
+            border-radius: 22px;
+            box-shadow: 0 8px 20px rgba(0, 0, 0, 0.28);
             gap: 6px;
         }
+        .nav-slider-pill {
+            position: absolute;
+            top: 7px;
+            left: 14px;
+            width: 44px;
+            height: 40px;
+            border-radius: 15px;
+            background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+            box-shadow: 0 0 14px rgba(16, 185, 129, 0.45);
+            transition: transform 0.32s cubic-bezier(0.34, 1.56, 0.64, 1), width 0.28s ease;
+            pointer-events: none;
+            z-index: 0;
+        }
         .bottom-icon-bar .icon-btn {
+            position: relative;
+            z-index: 1;
             background: transparent;
             color: #8d9ba8;
-            border-radius: 12px;
+            border-radius: 15px;
             width: 44px;
             height: 40px;
             font-size: 18px;
+            transition: color 0.25s ease, transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
+        }
+        .bottom-icon-bar .icon-btn:hover:not(.disabled-option) {
+            color: #e2e8f0;
+            transform: translateY(-2px);
         }
         .bottom-icon-bar .icon-btn.active {
-            background: #10b981;
+            background: transparent;
             color: #ffffff;
-            border-radius: 50%;
-            width: 42px;
-            height: 42px;
+            border-radius: 15px;
+            width: 44px;
+            height: 40px;
+            transform: translateY(-1px) scale(1.06);
         }
 
         /* Chat Box / Main Area */
@@ -685,7 +711,7 @@
             object-fit: cover;
         }
 
-        /* 1-to-1 Call Overlay: Friend video large, Self video small */
+        /* 1-to-1 Call Overlay: Friend video large, Self video draggable */
         #call-overlay {
             position: fixed;
             inset: 0;
@@ -737,6 +763,8 @@
         }
         #local-video {
             position: absolute;
+            left: auto;
+            top: auto;
             right: 14px;
             bottom: 14px;
             width: 104px;
@@ -746,8 +774,15 @@
             border: 2px solid #10b981;
             background: #1e293b;
             transform: scaleX(-1);
-            z-index: 6;
+            z-index: 12;
             box-shadow: 0 6px 18px rgba(0,0,0,0.45);
+            cursor: grab;
+            touch-action: none;
+            user-select: none;
+        }
+        #local-video.dragging {
+            cursor: grabbing;
+            border-color: #38bdf8;
         }
         .call-controls-row {
             display: flex;
@@ -857,7 +892,8 @@
                     <div id="contacts-list"></div>
                 </div>
 
-                <div class="bottom-icon-bar">
+                <div class="bottom-icon-bar" id="bottom-nav-bar">
+                    <div class="nav-slider-pill" id="nav-slider-pill"></div>
                     <button type="button" class="icon-btn active"
                         id="nav-chats-btn" title="Chats" aria-label="Chats"><i
                             class="fa-solid fa-comment-dots"></i></button>
@@ -1096,7 +1132,7 @@
                     style="font-size:16px; color:#fbbf24; font-weight:700;">00:00</div>
             </div>
 
-            <div class="call-stage">
+            <div class="call-stage" id="call-stage">
                 <div class="audio-avatar-lg" id="call-audio-avatar"><i
                         class="fa-solid fa-user"></i></div>
                 <video id="remote-video" class="hidden" autoplay
@@ -1178,6 +1214,118 @@
         let pushInitDone = false;
 
         const rtcConfig = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+
+        // Sliding Pill Position for Bottom Nav Bar
+        function positionNavSlider(targetBtnId) {
+            const bar = document.getElementById('bottom-nav-bar');
+            const pill = document.getElementById('nav-slider-pill');
+            const btn = document.getElementById(targetBtnId);
+            if (!bar || !pill || !btn) return;
+            const barRect = bar.getBoundingClientRect();
+            const btnRect = btn.getBoundingClientRect();
+            if (!btnRect.width || !barRect.width) return;
+            const offsetX = btnRect.left - barRect.left;
+            pill.style.width = `${btnRect.width}px`;
+            pill.style.height = `${btnRect.height}px`;
+            pill.style.transform = `translateX(${offsetX - 14}px)`;
+        }
+
+        function setBottomNavActive(btnId) {
+            ['nav-chats-btn', 'nav-news-btn'].forEach(id => {
+                const btn = document.getElementById(id);
+                if (btn) btn.classList.toggle('active', id === btnId);
+            });
+            requestAnimationFrame(() => positionNavSlider(btnId));
+        }
+
+        window.addEventListener('resize', () => {
+            const activeBtn = document.querySelector('.bottom-icon-bar .icon-btn.active');
+            if (activeBtn) positionNavSlider(activeBtn.id);
+        });
+
+        // Draggable Local Video PIP
+        (function setupDraggableLocalVideo() {
+            const pip = document.getElementById('local-video');
+            const stage = document.getElementById('call-stage');
+            if (!pip || !stage) return;
+
+            let dragging = false;
+            let startX = 0;
+            let startY = 0;
+            let origLeft = 0;
+            let origTop = 0;
+
+            function ensureLeftTopCoordinates() {
+                const stageRect = stage.getBoundingClientRect();
+                const pipRect = pip.getBoundingClientRect();
+                if (!pipRect.width || !stageRect.width) return;
+                const currentLeft = pip.style.left ? parseFloat(pip.style.left) : (pipRect.left - stageRect.left);
+                const currentTop = pip.style.top ? parseFloat(pip.style.top) : (pipRect.top - stageRect.top);
+                pip.style.right = 'auto';
+                pip.style.bottom = 'auto';
+                pip.style.left = `${Math.max(8, currentLeft)}px`;
+                pip.style.top = `${Math.max(8, currentTop)}px`;
+            }
+
+            window.resetLocalVideoPipPosition = function() {
+                pip.style.transition = '';
+                pip.style.left = 'auto';
+                pip.style.top = 'auto';
+                pip.style.right = '14px';
+                pip.style.bottom = '14px';
+            };
+
+            function onPointerDown(e) {
+                if (pip.classList.contains('hidden')) return;
+                const pt = e.touches ? e.touches[0] : e;
+                ensureLeftTopCoordinates();
+                dragging = true;
+                pip.classList.add('dragging');
+                pip.style.transition = 'none';
+                startX = pt.clientX;
+                startY = pt.clientY;
+                origLeft = parseFloat(pip.style.left) || 0;
+                origTop = parseFloat(pip.style.top) || 0;
+            }
+
+            function onPointerMove(e) {
+                if (!dragging) return;
+                if (e.cancelable) e.preventDefault();
+                const pt = e.touches ? e.touches[0] : e;
+                const stageRect = stage.getBoundingClientRect();
+                const pipRect = pip.getBoundingClientRect();
+                const maxX = Math.max(8, stageRect.width - pipRect.width - 8);
+                const maxY = Math.max(8, stageRect.height - pipRect.height - 8);
+
+                const nextLeft = Math.min(maxX, Math.max(8, origLeft + (pt.clientX - startX)));
+                const nextTop = Math.min(maxY, Math.max(8, origTop + (pt.clientY - startY)));
+
+                pip.style.left = `${nextLeft}px`;
+                pip.style.top = `${nextTop}px`;
+            }
+
+            function onPointerUp() {
+                if (!dragging) return;
+                dragging = false;
+                pip.classList.remove('dragging');
+                const stageRect = stage.getBoundingClientRect();
+                const pipRect = pip.getBoundingClientRect();
+                const maxX = Math.max(8, stageRect.width - pipRect.width - 8);
+                const currentLeft = parseFloat(pip.style.left) || 8;
+                const snapLeft = (currentLeft + pipRect.width / 2) < (stageRect.width / 2) ? 10 : maxX - 2;
+                pip.style.transition = 'left 0.22s ease';
+                pip.style.left = `${Math.min(maxX, Math.max(8, snapLeft))}px`;
+                setTimeout(() => { pip.style.transition = ''; }, 240);
+            }
+
+            pip.addEventListener('mousedown', onPointerDown);
+            window.addEventListener('mousemove', onPointerMove);
+            window.addEventListener('mouseup', onPointerUp);
+
+            pip.addEventListener('touchstart', onPointerDown, { passive: true });
+            window.addEventListener('touchmove', onPointerMove, { passive: false });
+            window.addEventListener('touchend', onPointerUp);
+        })();
 
         function getCustomContactMapKey() {
             return `chatex_custom_names_${currentUsername || 'default'}`;
@@ -1327,7 +1475,6 @@
             }
         }
 
-        // Auto-resize composer textarea
         const msgInputEl = document.getElementById('msg-input');
         msgInputEl.addEventListener('input', () => {
             msgInputEl.style.height = 'auto';
@@ -1380,6 +1527,7 @@
             document.getElementById('chat-layout').classList.remove('hidden');
             document.getElementById('my-name-label').textContent = username;
             renderAvatarInto(document.getElementById('my-avatar-box'), username, pic);
+            setBottomNavActive('nav-chats-btn');
 
             if (window.innerWidth <= 768) {
                 document.getElementById('sidebar').classList.remove('mobile-hidden');
@@ -1401,7 +1549,6 @@
             }
         }
 
-        // Android Back button helper exposed to MainActivity.java
         window.handleAndroidBackButton = function() {
             const callOverlay = document.getElementById('call-overlay');
             const zoomOverlay = document.getElementById('zoom-overlay');
@@ -1460,18 +1607,10 @@
             document.getElementById('contacts-list').classList.remove('hidden');
         }
 
-        function setBottomNavActive(btnId) {
-            ['nav-chats-btn', 'nav-news-btn'].forEach(id => {
-                const btn = document.getElementById(id);
-                if (btn) btn.classList.toggle('active', id === btnId);
-            });
-        }
-
         document.getElementById('nav-chats-btn').onclick = () => {
             showChatListView();
         };
 
-        // Add Contact Modal Form (Name + Country + Number)
         document.getElementById('nav-add-contact-btn').onclick = () => {
             document.getElementById('add-contact-name').value = '';
             document.getElementById('add-contact-phone').value = '';
@@ -1519,7 +1658,6 @@
             returnToChatListFromChatBox();
         };
 
-        // Live Search Suggestions
         const searchInput = document.getElementById('global-search-input');
         const suggestionsBox = document.getElementById('search-suggestions');
         const clearSearchBtn = document.getElementById('clear-search-btn');
@@ -1655,7 +1793,6 @@
             }
         }
 
-        // Peer Profile & Shared Media Library
         document.getElementById('open-peer-profile-btn').onclick = () => {
             if (!activeChatTarget) return;
             const friend = friendsList.find(f => f.username === activeChatTarget) || { username: activeChatTarget, phone: '', profilePic: '' };
@@ -1705,7 +1842,6 @@
             document.getElementById('peer-profile-modal').classList.add('hidden');
         };
 
-        // My Profile & Settings
         document.getElementById('my-profile-trigger').onclick = openMyProfileModal;
         document.getElementById('nav-settings-btn').onclick = openMyProfileModal;
 
@@ -1764,7 +1900,6 @@
             location.reload();
         };
 
-        // Attachments & Voice Recording
         const mediaFileInput = document.getElementById('media-file-input');
         mediaFileInput.addEventListener('change', () => {
             const files = Array.from(mediaFileInput.files || []);
@@ -2024,6 +2159,9 @@
             isSpeakerOn = false;
             isVideoEnabled = false;
             facingMode = 'user';
+            if (typeof window.resetLocalVideoPipPosition === 'function') {
+                window.resetLocalVideoPipPosition();
+            }
             document.getElementById('local-video').srcObject = null;
             document.getElementById('remote-video').srcObject = null;
             document.getElementById('local-video').classList.add('hidden');
@@ -2065,6 +2203,9 @@
             const flipBtn = document.getElementById('switch-camera-btn');
 
             if (isVideoEnabled) {
+                if (typeof window.resetLocalVideoPipPosition === 'function') {
+                    window.resetLocalVideoPipPosition();
+                }
                 localVid.srcObject = localStream;
                 localVid.classList.remove('hidden');
                 remoteVid.classList.remove('hidden');
@@ -2173,6 +2314,9 @@
                     }
                     peerConnection.addTrack(videoTrack, localStream || camStream);
 
+                    if (typeof window.resetLocalVideoPipPosition === 'function') {
+                        window.resetLocalVideoPipPosition();
+                    }
                     const localVid = document.getElementById('local-video');
                     localVid.srcObject = localStream || camStream;
                     localVid.classList.remove('hidden');
@@ -2236,7 +2380,6 @@
 
         document.getElementById('hangup-call-btn').onclick = () => triggerHangup();
 
-        // Native popup accept callback
         window.onNativeCallAccepted = function(payload) {
             const from = payload && payload.from ? payload.from : '';
             const isVideo = Boolean(payload && payload.isVideo);
@@ -2257,7 +2400,6 @@
             }
         };
 
-        // Socket Wiring
         function setupSocket() {
             socket.off('connect');
             socket.on('connect', () => {
